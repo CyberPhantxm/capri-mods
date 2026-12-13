@@ -1,7 +1,7 @@
 // capri-mod: 1
 // id: better-chat-capri
 // name: Better Chat // Capri
-// version: 1.0.1
+// version: 1.0.2
 // author: CyberPhantxm
 // description: Hide chat bubble toggle (Mute Button & Hologram Speech Glass compatible, auto-shows for Security prompts), Esc to cancel thinking, 2.5s speech debounce with noise filter, and custom native chimes.
 // permissions: chat, voice
@@ -62,7 +62,7 @@ public class VoiceFlow : ICapriMod
     Form window, pill, button, box;
     Control typer;
     FieldInfo pillUntil, pillCentre, pillScale, askingField, talkStateField, utteranceField, transcribingField, jobField, securityHeldField, securityHoldingField, jobAskingField;
-    PropertyInfo chatting, securityHoldingProp, jobAskingProp;
+    PropertyInfo chatting, securityHoldingProp, jobAskingProp, glassLegacyProp;
     EventInfo securityHeldEvent;
     Delegate securityHeldHandler;
     volatile object securityHold;
@@ -133,6 +133,7 @@ public class VoiceFlow : ICapriMod
             utteranceField = window.GetType().GetField("utterance", Any);
             transcribingField = window.GetType().GetField("transcribing", Any);
             jobField = window.GetType().GetField("job", Any);
+            glassLegacyProp = window.GetType().GetProperty("GlassLegacy", Any);
 
             Type securityType = app.GetType("CapriDesktop.Security");
             if (securityType != null)
@@ -660,6 +661,13 @@ public class VoiceFlow : ICapriMod
         Follow();
     }
 
+    bool IsLegacyMode()
+    {
+        if (glassLegacyProp == null) return true;
+        try { return (bool)glassLegacyProp.GetValue(window, null); }
+        catch (Exception) { return true; }
+    }
+
     bool Showing() { return pill.IsHandleCreated && pill.Visible && IsWindowVisible(pill.Handle); }
 
     float Scale()
@@ -688,9 +696,9 @@ public class VoiceFlow : ICapriMod
             watch = new Hook { Moved = Follow };
             watch.AssignHandle(pill.Handle);
         }
-        if (!Showing()) { if (button.Visible) button.Hide(); hover = false; return; }
+        if (!IsLegacyMode() || !Showing()) { if (button.Visible) button.Hide(); hover = false; return; }
         float s = Scale();
-        bool hasMuteMod = capri.Mods.IsRunning("mute-button");
+        bool hasMuteMod = capri.Mods.IsRunning("mute-button") || capri.Mods.IsRunning("better-toolbar-capri");
         Rectangle want = Spot(s, (Point)pillCentre.GetValue(pill), (bool)chatting.GetValue(pill, null), hasMuteMod);
         Point cursor = Cursor.Position;
         hover = button.Visible && want.Contains(cursor) && Body(s).Contains(new Point(cursor.X - want.X, cursor.Y - want.Y));
@@ -709,6 +717,21 @@ public class VoiceFlow : ICapriMod
         return new Rectangle(margin, margin, size.Width - margin * 2, size.Height - margin * 2);
     }
 
+    void InvokePlate(Graphics g, Rectangle body, float s, Rectangle litRect, Color edge)
+    {
+        ParameterInfo[] ps = plate.GetParameters();
+        object[] args = new object[ps.Length];
+        if (args.Length > 0) args[0] = g;
+        if (args.Length > 1) args[1] = body;
+        if (args.Length > 2) args[2] = s;
+        if (args.Length > 3) args[3] = litRect;
+        if (args.Length > 4) args[4] = edge;
+        if (args.Length > 5) args[5] = edge;
+        for (int i = 6; i < ps.Length; i++)
+            args[i] = ps[i].HasDefaultValue ? ps[i].DefaultValue : (ps[i].ParameterType.IsValueType ? Activator.CreateInstance(ps[i].ParameterType) : null);
+        plate.Invoke(null, args);
+    }
+
     Bitmap Render(float s, bool lit, bool hidden)
     {
         Size size = Measure(s);
@@ -719,7 +742,7 @@ public class VoiceFlow : ICapriMod
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             Rectangle body = Body(s);
             Color edge = hidden ? red : cyan;
-            plate.Invoke(null, new object[] { g, body, s, lit ? body : Rectangle.Empty, edge, edge });
+            InvokePlate(g, body, s, lit ? body : Rectangle.Empty, edge);
             DrawBubbleIcon(g, new PointF(body.Left + body.Width / 2f, body.Top + body.Height / 2f), s, lit ? cyan : hidden ? dim : ink, hidden);
         }
         return image;
