@@ -2,9 +2,7 @@
 
 ![Capri Legacy // Mainframe](preview.png)
 
-The preview shows the original design. Purchases and verification now open in Capri's own Points screen.
-
-Bring selected Glass tools, a Points overview, Calls, and Neoni Pad to the Legacy Mainframe on Windows.
+Love the classic Legacy UI? Now with all +v1.0.0 features
 
 - Kind: code mod
 - Made by: CyberPhantxm
