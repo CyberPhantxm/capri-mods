@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "commit": "b2ef43381c9588d57c2228a3fa744292f3e8dc30",
+  "commit": "2c11b3fe8d4c52e13331ce2be7fbb97542d5c1f4",
   "tree": [
     {"path": "mods/MK001-dice-roller/MK001-dice-roller.capri-code", "type": "blob", "sha": "d2fc7cd88cfa7b85789e78741371f7191735bc9f", "size": 249409},
     {"path": "mods/MK001-dice-roller/README.md", "type": "blob", "sha": "aefd508a141369224a2388269f57346f63222ca9", "size": 1996},
@@ -23,8 +23,8 @@
     {"path": "mods/better-chat-capri/README.md", "type": "blob", "sha": "64e70b24dc69ccab46ebc59c2ab00ded1ef99178", "size": 2404},
     {"path": "mods/better-chat-capri/better-chat-capri.capri-code", "type": "blob", "sha": "95e5f810358a5c6661894f5f53d76249cff52fac", "size": 29515},
     {"path": "mods/better-chat-capri/preview.png", "type": "blob", "sha": "87af31d9d5f05c7327ca02748bfecddc353959db", "size": 1128343},
-    {"path": "mods/better-toolbar-capri/README.md", "type": "blob", "sha": "d4699979927c8e1729a44a6e79aecf99e47e4c43", "size": 1922},
-    {"path": "mods/better-toolbar-capri/better-toolbar-capri.capri-code", "type": "blob", "sha": "d4c5506c2a9857521fb874ddd2c0da5b67f0a26d", "size": 60813},
+    {"path": "mods/better-toolbar-capri/README.md", "type": "blob", "sha": "74620ac18fcc9bc767be9dd82f7a961d6d96f90f", "size": 2489},
+    {"path": "mods/better-toolbar-capri/better-toolbar-capri.capri-code", "type": "blob", "sha": "f233ab369dcf825986e9a1142dc4311f85f15b9e", "size": 74465},
     {"path": "mods/better-toolbar-capri/preview.png", "type": "blob", "sha": "4097d02382ce294eb8c8f6f82cd66ce850077d96", "size": 1043996},
     {"path": "mods/btd6-strategy/README.md", "type": "blob", "sha": "16995c57a4b7c1f957293ddbb57c09247a8c830d", "size": 216},
     {"path": "mods/btd6-strategy/btd6-strategy.capri-skill", "type": "blob", "sha": "8c5756469ddc861c7097bb837abe5b3c57c68699", "size": 2885},
