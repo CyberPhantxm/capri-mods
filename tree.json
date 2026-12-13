@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "commit": "4246b1368ffc7d468ba25de7298887c875297bd6",
+  "commit": "b2ef43381c9588d57c2228a3fa744292f3e8dc30",
   "tree": [
     {"path": "mods/MK001-dice-roller/MK001-dice-roller.capri-code", "type": "blob", "sha": "d2fc7cd88cfa7b85789e78741371f7191735bc9f", "size": 249409},
     {"path": "mods/MK001-dice-roller/README.md", "type": "blob", "sha": "aefd508a141369224a2388269f57346f63222ca9", "size": 1996},
@@ -53,6 +53,9 @@
     {"path": "mods/capri-pad/README.md", "type": "blob", "sha": "29494cd015271d198d3f09775a8f671789b47826", "size": 956},
     {"path": "mods/capri-pad/capri-pad.capri-code", "type": "blob", "sha": "38e1e8ce58b24d7023188ab242db08edf4223e24", "size": 55133},
     {"path": "mods/capri-pad/preview.png", "type": "blob", "sha": "0f577695cdcefed50394ee07e620b75369408ab1", "size": 334611},
+    {"path": "mods/capri-voice-hub/README.md", "type": "blob", "sha": "65561cbec69683426a3553ad73b8c6735fb65f84", "size": 3177},
+    {"path": "mods/capri-voice-hub/capri-voice-hub.capri-code", "type": "blob", "sha": "aa07898b463fd42935814d2b3fc4a2b7d20c0265", "size": 81802},
+    {"path": "mods/capri-voice-hub/preview.png", "type": "blob", "sha": "bc8bcb509a03f731358175058cb233e8d742e4fd", "size": 964813},
     {"path": "mods/capriplus-lyrics/README.md", "type": "blob", "sha": "35e1742668eb4481d8008c77bd46ace205d362cd", "size": 4963},
     {"path": "mods/capriplus-lyrics/capriplus-lyrics.capri-code", "type": "blob", "sha": "d00e91770928a9b6c0aa832a592fccf7ca23db67", "size": 183749},
     {"path": "mods/capriplus-lyrics/preview.png", "type": "blob", "sha": "cce1df645e8400c285e143a79174e01afbfda9c9", "size": 816755},
@@ -77,6 +80,9 @@
     {"path": "mods/colors-toxic/README.md", "type": "blob", "sha": "d18e2d26a97189e9f219e4152623881d1a35618d", "size": 300},
     {"path": "mods/colors-toxic/colors-toxic.capri-mod", "type": "blob", "sha": "ca7608a23119d56c2872475947d146132dbf8a73", "size": 316},
     {"path": "mods/colors-toxic/preview.png", "type": "blob", "sha": "78d0e108578b2c41fd73001707eb9aa531e1a1f9", "size": 131612},
+    {"path": "mods/commandes-francaises/README.md", "type": "blob", "sha": "bf09617321ff60dd23ca08556bd769e8e0ea533b", "size": 1023},
+    {"path": "mods/commandes-francaises/commandes-francaises.capri-code", "type": "blob", "sha": "93a0ecefe76d0da6bd0bfec62efbb76a0356b8ff", "size": 18125},
+    {"path": "mods/commandes-francaises/preview.png", "type": "blob", "sha": "6b578ac44a508b1b9b31b723a69c13a5cea2730b", "size": 4337},
     {"path": "mods/crt-terminal/README.md", "type": "blob", "sha": "015ca0b6bbe5867b21369c9788e1278064fe11ec", "size": 758},
     {"path": "mods/crt-terminal/crt-terminal.capri-skin", "type": "blob", "sha": "b6e5f9d99bbadd65483495b166446b19d150971f", "size": 11375617},
     {"path": "mods/crt-terminal/preview.png", "type": "blob", "sha": "9e6ed264bb754eddb7bdc228d9b3c6af50a1a5b4", "size": 941498},
