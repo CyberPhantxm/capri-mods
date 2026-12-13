@@ -1,9 +1,9 @@
 // capri-mod: 1
 // id: better-toolbar-capri
 // name: Better Toolbar // Capri
-// version: 1.0.0
+// version: 1.1.1
 // author: CyberPhantxm
-// description: Auto-hiding bar (2s), click-outside dismiss, TYPE toggle, smart non-overlap layout for bar mods, animated tray toggle, native glitch sync, and Hologram eye button.
+// description: Legacy-mode toolbar: auto-hide (2s), click-outside dismiss, TYPE toggle, built-in voice mute, non-overlap layout, animated tray, glitch sync & Hologram eye.
 // requires: api 3
 
 using System;
@@ -14,15 +14,16 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 using CapriDesktop;
 
 public class CapriBar : ICapriMod
 {
     const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
-    const int Side = 40, TrayWidth = 22, TrayHeight = 24, Gap = 4, EdgeMargin = 4, CapriGap = 3;
+    const int Side = 40, TrayWidth = 22, TrayHeight = 24, Gap = 4, EdgeMargin = 4, CapriGap = 4;
     const float IconScale = 0.9f;
-    const double NormalTimeout = 2.0, HologramTimeout = 1.5, AnimDuration = 0.24, GlitchStep = 0.045;
+    const double NormalTimeout = 2.0, HologramTimeout = 2.5, AnimDuration = 0.24, GlitchStep = 0.045;
     const int TearFrames = 4, VkLButton = 0x01, VkRButton = 0x02, GwlExStyle = -20, WsExTransparent = 0x20, SwShowNoActivate = 4;
     const uint SwpNoSize = 0x0001, SwpNoMove = 0x0002, SwpNoZOrder = 0x0004, SwpNoActivate = 0x0010, SwpShowWindow = 0x0040, SwpHideWindow = 0x0080;
 
@@ -42,7 +43,7 @@ public class CapriBar : ICapriMod
 
     sealed class PillHook : NativeWindow
     {
-        public Func<bool> ShouldSuppress, ShouldKeepVisible, BeginNativeClick;
+        public Func<bool> IsActive, ShouldSuppress, ShouldKeepVisible, BeginNativeClick;
         public Func<Point, Point?> AdjustLocation;
         public Func<int, bool> SuppressLeftUp;
         public Action<int> OnLeftDown;
@@ -51,6 +52,7 @@ public class CapriBar : ICapriMod
 
         protected override void WndProc(ref Message m)
         {
+            if (IsActive != null && !IsActive()) { base.WndProc(ref m); return; }
             if (m.Msg == 0x0201)
             {
                 if (OnLeftDown != null) OnLeftDown((short)(m.LParam.ToInt64() & 0xFFFF));
@@ -108,9 +110,10 @@ public class CapriBar : ICapriMod
 
     sealed class TyperHook : NativeWindow
     {
+        public Func<bool> IsActive;
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == 0x0006 && (m.WParam.ToInt64() & 0xFFFF) == 0) return;
+            if ((IsActive == null || IsActive()) && m.Msg == 0x0006 && (m.WParam.ToInt64() & 0xFFFF) == 0) return;
             base.WndProc(ref m);
         }
     }
@@ -118,26 +121,34 @@ public class CapriBar : ICapriMod
     struct BarLayout
     {
         public Point PillLocation, PillCentre;
-        public Rectangle BarBounds, EyeBounds, TrayBounds;
+        public Rectangle BarBounds, MuteBounds, EyeBounds, TrayBounds;
         public int ClipRight, ChevronDir;
     }
 
     ICapriHost capri;
     Type overlayType;
-    Form window, pill, button, trayButton, box, typer;
+    Form window, pill, button, muteButton, trayButton, box, typer;
     Control mainframe, hologramControl, menu;
-    FieldInfo pillUntil, pillCentre, pillScale, pillMotion, pillHoverField, mainframeField, bodySurfaceField, layerField, clickThroughField, preferencesField, hologramPrefField, draggingField;
-    PropertyInfo chatting, hologramState, hologramChecked, surfaceImageProp, overlayImageProp;
-    MethodInfo talkScale, present, plate, pillPlaceMethod, pillRedrawMethod, pillPressMethod, pillPartAtMethod;
+    FieldInfo pillUntil, pillCentre, pillScale, pillMotion, pillHoverField, pillCallsField, mainframeField, bodySurfaceField, layerField, clickThroughField, preferencesField, hologramPrefField, legacyPrefField, draggingField, loudnessField;
+    PropertyInfo chatting, hologramState, hologramChecked, glassLegacyProp, surfaceImageProp, overlayImageProp;
+    MethodInfo talkScale, present, plate, pillPlaceMethod, pillRedrawMethod, pillPressMethod, pillPartAtMethod, speakerClear;
     Action<IntPtr, Bitmap, Point> originalLayer;
     readonly Dictionary<Form, Action<IntPtr, Bitmap, Point>> siblingLayers = new Dictionary<Form, Action<IntPtr, Bitmap, Point>>();
     readonly Random rng = new Random();
     Stopwatch clock;
     Color pink, cyan, red, ink, dim;
     PillHook watch;
-    StillHook still, trayStill;
+    StillHook still, muteStill, trayStill;
     TyperHook typerHook;
     System.Windows.Forms.Timer timer;
+
+    object[] speakers;
+    object voiceGate;
+    bool muted;
+    int savedVolume = 100;
+
+    object savedPillCalls;
+    bool pillCallsCleared, legacyActive;
 
     bool adjusting, suppressed, barActive, pillShownInActive, wasBarVisible, wasHoverCapri, wasLDown, wasRDown;
     bool typerWasOpen, suppressTypeUp, typeWasOpenOnPress, minimized, glitchDirty;
@@ -149,9 +160,9 @@ public class CapriBar : ICapriMod
     Size cachedCanvasSize;
     byte[] scanBuffer;
 
-    bool eyeHover, drawnHover, drawnHologram, trayHover, drawnTrayHover, drawnTrayMinimized;
-    float drawnScale = -1, drawnTrayScale = -1;
-    int drawnEyeClip = -1, drawnEyeTear = -1, drawnTrayDir, drawnTrayTear = -1;
+    bool eyeHover, drawnHover, drawnHologram, muteHover, drawnMuteHover, drawnMuted, trayHover, drawnTrayHover, drawnTrayMinimized;
+    float drawnScale = -1, drawnMuteScale = -1, drawnTrayScale = -1;
+    int drawnEyeClip = -1, drawnEyeTear = -1, drawnMuteClip = -1, drawnMuteTear = -1, drawnTrayDir, drawnTrayTear = -1;
 
     static Rectangle Real(Form form)
     {
@@ -183,8 +194,10 @@ public class CapriBar : ICapriMod
             pillScale = Field(pt, "scale");
             pillMotion = pt.GetField("Motion", Any);
             pillHoverField = pt.GetField("hover", Any);
+            pillCallsField = pt.GetField("Calls", Any);
             chatting = Need(pt.GetProperty("Chatting", Any), "TalkPill.Chatting");
             hologramState = wt.GetProperty("HologramOn", Any);
+            glassLegacyProp = wt.GetProperty("GlassLegacy", Any);
             mainframeField = wt.GetField("mainframe", Any);
             bodySurfaceField = wt.GetField("bodySurface", Any);
             preferencesField = wt.GetField("preferences", Any);
@@ -205,6 +218,7 @@ public class CapriBar : ICapriMod
             pillPressMethod = pt.GetMethod("Press", Any, null, new[] { typeof(int) }, null);
             pillPartAtMethod = pt.GetMethod("PartAt", Any, null, new[] { typeof(int), typeof(float), typeof(bool) }, null);
             ResolveHologramControl();
+            ResolveMuteHooks(app, wt);
 
             pink = (Color)Field(look, "Pink").GetValue(null);
             cyan = (Color)Field(look, "Cyan").GetValue(null);
@@ -216,16 +230,18 @@ public class CapriBar : ICapriMod
 
             OnUi(delegate
             {
+                legacyActive = IsLegacyMode();
                 HookPillLayer();
                 if (typer != null)
                 {
                     typerWasOpen = typer.Visible;
                     typer.VisibleChanged += OnTyperVisibleChanged;
-                    typerHook = new TyperHook();
+                    typerHook = new TyperHook { IsActive = delegate { return legacyActive; } };
                     typerHook.AssignHandle(typer.Handle);
                 }
 
                 button = CreateOverlay("Hologram Mode", pointer, ToggleHologram, out still);
+                muteButton = CreateOverlay("Mute Capri", pointer, ToggleMute, out muteStill);
                 trayButton = CreateOverlay("Capri Bar Tray", pointer, ToggleMinimize, out trayStill);
 
                 timer = new System.Windows.Forms.Timer { Interval = 15 };
@@ -235,8 +251,31 @@ public class CapriBar : ICapriMod
         }
         catch (Exception error)
         {
-            host.Log("Capri Bar couldn't hook into Capri: " + error.Message);
+            host.Log("Better Toolbar couldn't hook into Capri: " + error.Message);
         }
+    }
+
+    void ResolveMuteHooks(Assembly app, Type wt)
+    {
+        try
+        {
+            Type voiceType = app.GetType("CapriDesktop.Voice");
+            Type speakerType = app.GetType("CapriDesktop.Speaker");
+            Type pcEarsType = app.GetType("CapriDesktop.PcEars");
+            if (voiceType == null || speakerType == null || pcEarsType == null) return;
+            loudnessField = voiceType.GetField("Loudness", Any);
+            FieldInfo voiceField = wt.GetField("voice", Any);
+            FieldInfo speakerField = wt.GetField("speaker", Any);
+            FieldInfo playerField = voiceType.GetField("player", Any);
+            object voice = voiceField == null ? null : voiceField.GetValue(window);
+            object s1 = speakerField == null ? null : speakerField.GetValue(window);
+            object s2 = voice == null || playerField == null ? null : playerField.GetValue(voice);
+            speakers = new[] { s1, s2 };
+            speakerClear = speakerType.GetMethod("Clear", Any, null, Type.EmptyTypes, null);
+            FieldInfo gateField = pcEarsType.GetField("VoiceGate", Any);
+            voiceGate = gateField == null ? null : gateField.GetValue(null);
+        }
+        catch (Exception) { }
     }
 
     Form CreateOverlay(string title, Cursor cursor, Action onClick, out StillHook hook)
@@ -254,22 +293,155 @@ public class CapriBar : ICapriMod
 
     public void Stop()
     {
-        suppressed = barActive = glitchDirty = suppressTypeUp = typeWasOpenOnPress = false;
+        suppressed = barActive = glitchDirty = suppressTypeUp = typeWasOpenOnPress = legacyActive = false;
         animStart = glitchTear = pillDownPart = 0;
         currentClipRight = int.MaxValue;
         OnUi(delegate
         {
+            UnmuteIfNeeded();
+            RestorePillCalls();
             if (typer != null) typer.VisibleChanged -= OnTyperVisibleChanged;
             RestoreSiblingLayers();
             UnhookPillLayer();
             if (timer != null) { timer.Dispose(); timer = null; }
             if (watch != null) { watch.ReleaseHandle(); watch = null; }
             if (still != null) { still.ReleaseHandle(); still = null; }
+            if (muteStill != null) { muteStill.ReleaseHandle(); muteStill = null; }
             if (trayStill != null) { trayStill.ReleaseHandle(); trayStill = null; }
             if (typerHook != null) { typerHook.ReleaseHandle(); typerHook = null; }
             if (button != null) { button.Dispose(); button = null; }
+            if (muteButton != null) { muteButton.Dispose(); muteButton = null; }
             if (trayButton != null) { trayButton.Dispose(); trayButton = null; }
         });
+    }
+
+    bool IsLegacyMode()
+    {
+        if (window == null || window.IsDisposed) return false;
+        if (glassLegacyProp != null)
+        {
+            try { return (bool)glassLegacyProp.GetValue(window, null); }
+            catch (Exception) { }
+        }
+        if (preferencesField != null)
+        {
+            try
+            {
+                object prefs = preferencesField.GetValue(window);
+                if (prefs != null)
+                {
+                    if (legacyPrefField == null) legacyPrefField = prefs.GetType().GetField("LegacyMainframe", Any);
+                    if (legacyPrefField != null) return (bool)legacyPrefField.GetValue(prefs);
+                }
+            }
+            catch (Exception) { }
+        }
+        return false;
+    }
+
+    bool LegacyModRunning()
+    {
+        try { return capri != null && capri.Mods.IsRunning("capri-legacy-mainframe"); }
+        catch (Exception) { return false; }
+    }
+
+    bool UseBuiltInMute() { return loudnessField != null; }
+
+    void EnsureLegacyPillCalls()
+    {
+        if (LegacyModRunning() || pillCallsField == null || pill == null || pill.IsDisposed) return;
+        try
+        {
+            object current = pillCallsField.GetValue(pill);
+            if (current != null)
+            {
+                if (!pillCallsCleared) savedPillCalls = current;
+                pillCallsCleared = true;
+                pillCallsField.SetValue(pill, null);
+                if (pill.Visible) pill.Hide();
+            }
+        }
+        catch (Exception) { }
+    }
+
+    void RestorePillCalls()
+    {
+        if (!pillCallsCleared || pillCallsField == null || pill == null || pill.IsDisposed) return;
+        if (!LegacyModRunning())
+        {
+            try
+            {
+                if (pillCallsField.GetValue(pill) == null && savedPillCalls != null)
+                {
+                    pillCallsField.SetValue(pill, savedPillCalls);
+                    if (pillRedrawMethod != null && pill.Visible) pillRedrawMethod.Invoke(pill, null);
+                }
+            }
+            catch (Exception) { }
+        }
+        pillCallsCleared = false;
+        savedPillCalls = null;
+    }
+
+    void PauseForGlass()
+    {
+        UnmuteIfNeeded();
+        barActive = pillShownInActive = wasBarVisible = glitchDirty = suppressTypeUp = typeWasOpenOnPress = eyeHover = muteHover = trayHover = suppressed = false;
+        deadline = glitchTear = pillDownPart = 0;
+        if (animStart > 0) { animProgress = animTo; animStart = 0; }
+        currentClipRight = int.MaxValue;
+        RestorePillCalls();
+        RestoreSiblingLayers();
+        if (button != null && !button.IsDisposed && button.Visible) button.Hide();
+        if (muteButton != null && !muteButton.IsDisposed && muteButton.Visible) muteButton.Hide();
+        if (trayButton != null && !trayButton.IsDisposed && trayButton.Visible) trayButton.Hide();
+    }
+
+    void UnmuteIfNeeded()
+    {
+        if (!muted) return;
+        muted = false;
+        if (loudnessField != null)
+        {
+            try { loudnessField.SetValue(null, savedVolume); } catch (Exception) { }
+        }
+    }
+
+    void ToggleMute()
+    {
+        if (loudnessField == null) return;
+        try
+        {
+            if (!muted)
+            {
+                savedVolume = (int)loudnessField.GetValue(null);
+                muted = true;
+                loudnessField.SetValue(null, 0);
+                ThreadPool.QueueUserWorkItem(delegate { CutVoice(); });
+            }
+            else
+            {
+                muted = false;
+                loudnessField.SetValue(null, savedVolume);
+            }
+        }
+        catch (Exception) { }
+        deadline = Math.Max(deadline, Now() + (IsHologram() ? HologramTimeout : NormalTimeout));
+        Tick();
+    }
+
+    void CutVoice()
+    {
+        if (speakerClear == null || speakers == null || voiceGate == null) return;
+        try
+        {
+            lock (voiceGate)
+            {
+                for (int i = 0; i < speakers.Length; i++)
+                    if (speakers[i] != null) speakerClear.Invoke(speakers[i], null);
+            }
+        }
+        catch (Exception) { }
     }
 
     double Now() { return clock != null ? clock.Elapsed.TotalSeconds : Environment.TickCount / 1000.0; }
@@ -296,9 +468,9 @@ public class CapriBar : ICapriMod
         catch (Exception) { return false; }
     }
 
-    bool ShouldSuppressPill() { return suppressed || IsDragging() || (minimized && animProgress <= 0.01f && animTo <= 0.01f); }
+    bool ShouldSuppressPill() { return legacyActive && (suppressed || IsDragging() || (minimized && animProgress <= 0.01f && animTo <= 0.01f)); }
 
-    bool ShouldKeepPillVisible() { return barActive && !ShouldSuppressPill(); }
+    bool ShouldKeepPillVisible() { return legacyActive && barActive && !ShouldSuppressPill(); }
 
     void OnTyperVisibleChanged(object sender, EventArgs e)
     {
@@ -436,6 +608,7 @@ public class CapriBar : ICapriMod
         if (originalLayer == null) return;
         Action<IntPtr, Bitmap, Point> wrapped = delegate(IntPtr handle, Bitmap image, Point at)
         {
+            if (!legacyActive) { originalLayer(handle, image, at); return; }
             if (ShouldSuppressPill()) return;
             Point target = at;
             int clipRight = currentClipRight;
@@ -486,7 +659,7 @@ public class CapriBar : ICapriMod
         {
             foreach (Form f in Application.OpenForms)
             {
-                if (f == null || f.IsDisposed || f == window || f == pill || f == button || f == trayButton || f == box || f == mainframe || f == typer) continue;
+                if (f == null || f.IsDisposed || f == window || f == pill || f == button || f == muteButton || f == trayButton || f == box || f == mainframe || f == typer) continue;
                 if (f.GetType() != overlayType || f.Owner != window || siblingLayers.ContainsKey(f)) continue;
                 Action<IntPtr, Bitmap, Point> orig = layerField.GetValue(f) as Action<IntPtr, Bitmap, Point>;
                 if (orig == null) continue;
@@ -494,6 +667,8 @@ public class CapriBar : ICapriMod
                 siblingLayers[sibling] = orig;
                 Action<IntPtr, Bitmap, Point> wrapped = delegate(IntPtr handle, Bitmap image, Point at)
                 {
+                    if (!legacyActive) { orig(handle, image, at); return; }
+                    if (UseBuiltInMute() && sibling.Text == "Mute Capri") return;
                     if (ShouldSuppressPill() && IsBarSibling(sibling, at, lastLayout, lastScale)) return;
                     bool shouldClip = animProgress < 0.999f && currentClipRight != int.MaxValue;
                     bool shouldGlitch = glitchTear > 0 && animProgress >= 0.999f;
@@ -553,6 +728,7 @@ public class CapriBar : ICapriMod
         {
             Form f = entry.Key;
             if (f == null || f.IsDisposed || !f.IsHandleCreated || !f.Visible) continue;
+            if (UseBuiltInMute() && f.Text == "Mute Capri") continue;
             try
             {
                 Point at = Real(f).Location;
@@ -734,6 +910,7 @@ public class CapriBar : ICapriMod
         if (watch != null) watch.ReleaseHandle();
         watch = new PillHook
         {
+            IsActive = delegate { return legacyActive; },
             ShouldSuppress = ShouldSuppressPill,
             ShouldKeepVisible = ShouldKeepPillVisible,
             AdjustLocation = OnPillAdjustLocation,
@@ -748,7 +925,7 @@ public class CapriBar : ICapriMod
 
     Point? OnPillAdjustLocation(Point proposed)
     {
-        if (adjusting || window == null || window.IsDisposed) return null;
+        if (adjusting || !legacyActive || window == null || window.IsDisposed) return null;
         float s = Scale();
         BarLayout layout = ComputeLayout(s, Real(window));
         currentClipRight = layout.ClipRight;
@@ -760,13 +937,14 @@ public class CapriBar : ICapriMod
 
     void OnPillMoved()
     {
-        if (adjusting || !Showing() || ShouldSuppressPill()) return;
+        if (adjusting || !legacyActive || !Showing() || ShouldSuppressPill()) return;
         float s = Scale();
         BarLayout layout = ComputeLayout(s, Real(window));
         currentClipRight = layout.ClipRight;
         lastLayout = layout;
         lastScale = s;
         ApplyPillPosition(layout);
+        RenderMuteButton(s, layout.MuteBounds, layout.ClipRight, Cursor.Position, glitchTear);
         RenderEyeButton(s, layout.EyeBounds, layout.ClipRight, Cursor.Position, IsHologram(), glitchTear);
     }
 
@@ -861,7 +1039,8 @@ public class CapriBar : ICapriMod
         int gap = (int)Math.Round(Gap * s), wide = (int)Math.Round(100 * s), margin = (int)Math.Round(EdgeMargin * s), cGap = (int)Math.Round(CapriGap * s);
 
         bool chat = (bool)chatting.GetValue(pill, null);
-        int leftSlots = (capri.Mods.IsRunning("mute-button") ? 1 : 0) + (capri.Mods.IsRunning("better-chat-capri") ? 1 : 0);
+        bool hasMuteSlot = UseBuiltInMute() || capri.Mods.IsRunning("mute-button");
+        int leftSlots = (hasMuteSlot ? 1 : 0) + (capri.Mods.IsRunning("better-chat-capri") ? 1 : 0);
         int leftExt = leftSlots * (side + gap);
         int pillSpan = wide + (chat ? gap + side : 0);
         int eyeOffset = pillSpan + gap;
@@ -907,6 +1086,7 @@ public class CapriBar : ICapriMod
         int animBarLeft = Math.Max(work.Left + 1, trayX - (expTrayLeft - expBarLeft) + (int)Math.Round((1f - p) * travel));
         int pillLeft = animBarLeft + leftExt;
 
+        Rectangle muteBounds = new Rectangle(pillLeft - gap - side, expBarTop, side, side);
         Rectangle eyeBounds = new Rectangle(pillLeft + eyeOffset, expBarTop, side, side);
         Rectangle trayBounds = new Rectangle(trayX, trayY, trayW, trayH);
 
@@ -915,6 +1095,7 @@ public class CapriBar : ICapriMod
             PillLocation = new Point(pillLeft, expBarTop),
             PillCentre = new Point(pillLeft + wide / 2, expBarTop),
             BarBounds = Rectangle.FromLTRB(Math.Min(animBarLeft, trayBounds.Left), expBarTop, p < 0.999f ? Math.Max(trayBounds.Right, clipRight) : trayBounds.Right, expBarTop + side),
+            MuteBounds = muteBounds,
             EyeBounds = eyeBounds,
             TrayBounds = trayBounds,
             ClipRight = clipRight,
@@ -973,7 +1154,7 @@ public class CapriBar : ICapriMod
 
     void DismissBar()
     {
-        barActive = pillShownInActive = wasBarVisible = glitchDirty = suppressTypeUp = typeWasOpenOnPress = eyeHover = trayHover = false;
+        barActive = pillShownInActive = wasBarVisible = glitchDirty = suppressTypeUp = typeWasOpenOnPress = eyeHover = muteHover = trayHover = false;
         suppressed = true;
         deadline = glitchTear = pillDownPart = 0;
         if (animStart > 0) { animProgress = animTo; animStart = 0; }
@@ -982,6 +1163,7 @@ public class CapriBar : ICapriMod
         HideTypeBox();
         if (pill.Visible) pill.Hide();
         if (button.Visible) button.Hide();
+        if (muteButton.Visible) muteButton.Hide();
         if (trayButton.Visible) trayButton.Hide();
     }
 
@@ -1027,10 +1209,33 @@ public class CapriBar : ICapriMod
 
     void Tick()
     {
-        if (window == null || window.IsDisposed || pill == null || pill.IsDisposed || button == null || button.IsDisposed || trayButton == null || trayButton.IsDisposed) return;
+        if (window == null || window.IsDisposed || pill == null || pill.IsDisposed || button == null || button.IsDisposed || muteButton == null || muteButton.IsDisposed || trayButton == null || trayButton.IsDisposed) return;
 
+        bool isLegacy = IsLegacyMode();
+        if (!isLegacy)
+        {
+            if (legacyActive)
+            {
+                legacyActive = false;
+                PauseForGlass();
+            }
+            return;
+        }
+        legacyActive = true;
+
+        EnsureLegacyPillCalls();
         EnsurePillHook();
         HookSiblingLayers();
+
+        if (muted && loudnessField != null)
+        {
+            try
+            {
+                int curVol = (int)loudnessField.GetValue(null);
+                if (curVol != 0) { muted = false; savedVolume = curVol; }
+            }
+            catch (Exception) { }
+        }
 
         double now = Now();
         bool hologram = IsHologram();
@@ -1055,7 +1260,7 @@ public class CapriBar : ICapriMod
 
         if (IsDragging())
         {
-            if (barActive || pill.Visible || Showing() || button.Visible || trayButton.Visible) DismissBar();
+            if (barActive || pill.Visible || Showing() || button.Visible || muteButton.Visible || trayButton.Visible) DismissBar();
             suppressed = true;
             return;
         }
@@ -1081,9 +1286,10 @@ public class CapriBar : ICapriMod
 
         if (!barActive)
         {
-            wasBarVisible = pillShownInActive = typeWasOpenOnPress = glitchDirty = eyeHover = trayHover = false;
+            wasBarVisible = pillShownInActive = typeWasOpenOnPress = glitchDirty = eyeHover = muteHover = trayHover = false;
             pillDownPart = glitchTear = 0;
             if (button.Visible) button.Hide();
+            if (muteButton.Visible) muteButton.Hide();
             if (trayButton.Visible) trayButton.Hide();
             return;
         }
@@ -1111,18 +1317,20 @@ public class CapriBar : ICapriMod
                 pillShownInActive = true;
                 if (animStart > 0 || justFinishedAnim) RefreshOverlays(layout, s, true);
                 else if (glitchDirty) RefreshOverlays(layout, s, false);
+                RenderMuteButton(s, layout.MuteBounds, layout.ClipRight, cursor, activeTear);
                 RenderEyeButton(s, layout.EyeBounds, layout.ClipRight, cursor, hologram, activeTear);
             }
             else
             {
                 if (button.Visible) button.Hide();
-                eyeHover = false;
+                if (muteButton.Visible) muteButton.Hide();
+                eyeHover = muteHover = false;
             }
 
             if (pillReady && hologram && animProgress >= 0.999f)
             {
                 Rectangle pillRect = Real(pill);
-                bool onPill = pillRect.Contains(cursor) && !layout.EyeBounds.Contains(cursor) && !layout.TrayBounds.Contains(cursor);
+                bool onPill = pillRect.Contains(cursor) && !layout.EyeBounds.Contains(cursor) && !layout.TrayBounds.Contains(cursor) && !(UseBuiltInMute() && layout.MuteBounds.Contains(cursor));
                 int wantHover = onPill ? PillPartAt(cursor.X - pillRect.Left, s, (bool)chatting.GetValue(pill, null)) : 0;
                 if (pillHoverField != null && pillRedrawMethod != null)
                 {
@@ -1160,9 +1368,10 @@ public class CapriBar : ICapriMod
         else
         {
             pillDownPart = 0;
-            typeWasOpenOnPress = eyeHover = pillShownInActive = false;
+            typeWasOpenOnPress = eyeHover = muteHover = pillShownInActive = false;
             if (pill.Visible) pill.Hide();
             if (button.Visible) button.Hide();
+            if (muteButton.Visible) muteButton.Hide();
         }
 
         glitchDirty = false;
@@ -1183,6 +1392,38 @@ public class CapriBar : ICapriMod
 
         if (!hidePill) pillUntil.SetValue(window, Math.Max(deadline, now + 0.5));
         wasBarVisible = true;
+    }
+
+    void RenderMuteButton(float s, Rectangle want, int clipRight, Point cursor, int tear)
+    {
+        if (!UseBuiltInMute())
+        {
+            if (muteButton.Visible) muteButton.Hide();
+            muteHover = false;
+            return;
+        }
+        int clipW = animProgress < 0.999f ? Math.Max(0, Math.Min(want.Width, clipRight - want.Left)) : want.Width;
+        if (clipW <= 0) { if (muteButton.Visible) muteButton.Hide(); muteHover = false; drawnMuteClip = 0; return; }
+
+        int useTear = clipW < want.Width ? 0 : tear;
+        muteHover = animProgress >= 0.999f && muteButton.Visible && want.Contains(cursor) && Body(s).Contains(new Point(cursor.X - want.X, cursor.Y - want.Y));
+        if (muteButton.Visible && Real(muteButton) == want && s == drawnMuteScale && muteHover == drawnMuteHover && muted == drawnMuted && clipW == drawnMuteClip && useTear == drawnMuteTear) return;
+        drawnMuteScale = s; drawnMuteHover = muteHover; drawnMuted = muted; drawnMuteClip = clipW; drawnMuteTear = useTear;
+
+        Bitmap img = RenderMute(s, muteHover, muted, useTear);
+        if (clipW < img.Width)
+        {
+            Bitmap clipped = new Bitmap(img.Width, img.Height, PixelFormat.Format32bppPArgb);
+            using (Graphics g = Graphics.FromImage(clipped))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.DrawImage(img, new Rectangle(0, 0, clipW, img.Height), new Rectangle(0, 0, clipW, img.Height), GraphicsUnit.Pixel);
+            }
+            ApplyRightFade(clipped, clipW);
+            img.Dispose();
+            img = clipped;
+        }
+        present.Invoke(muteButton, new object[] { img, want.Location });
     }
 
     void RenderEyeButton(float s, Rectangle want, int clipRight, Point cursor, bool hologram, int tear)
@@ -1224,6 +1465,44 @@ public class CapriBar : ICapriMod
     static Rectangle Body(float s) { Size sz = Measure(Math.Max(s, 0.1f)); int m = (int)Math.Round(3 * s); return new Rectangle(m, m, sz.Width - m * 2, sz.Height - m * 2); }
     static Rectangle TrayBody(float s) { Size sz = MeasureTray(Math.Max(s, 0.1f)); int m = (int)Math.Round(2 * s); return new Rectangle(m, m, sz.Width - m * 2, sz.Height - m * 2); }
 
+    Bitmap RenderMute(float s, bool lit, bool off, int tear)
+    {
+        Size size = Measure(s);
+        Bitmap image = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+        Rectangle body = Body(s);
+        using (Graphics g = Graphics.FromImage(image))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            Color edge = off ? red : cyan;
+            InvokePlate(g, body, s, lit ? body : Rectangle.Empty, edge);
+            DrawSpeaker(g, new PointF(body.Left + body.Width / 2f - 8.5f * s, body.Top + body.Height / 2f), s, lit ? cyan : off ? dim : ink, off);
+        }
+        if (tear > 0) ApplyTear(image, body, s, Math.Min(1f, (float)tear / TearFrames), glitchSeed + tear + 7);
+        return image;
+    }
+
+    void DrawSpeaker(Graphics g, PointF at, float s, Color colour, bool off)
+    {
+        float x = at.X, y = at.Y;
+        using (Brush brush = new SolidBrush(colour))
+            g.FillPolygon(brush, new[] { new PointF(x, y - 2.5f * s), new PointF(x + 3 * s, y - 2.5f * s), new PointF(x + 7 * s, y - 6 * s), new PointF(x + 7 * s, y + 6 * s), new PointF(x + 3 * s, y + 2.5f * s), new PointF(x, y + 2.5f * s) });
+        using (Pen pen = new Pen(off ? red : colour, 1.8f * s))
+        {
+            pen.StartCap = pen.EndCap = LineCap.Round;
+            if (off)
+            {
+                g.DrawLine(pen, x + 10.5f * s, y - 3.5f * s, x + 17 * s, y + 3.5f * s);
+                g.DrawLine(pen, x + 17 * s, y - 3.5f * s, x + 10.5f * s, y + 3.5f * s);
+            }
+            else
+            {
+                g.DrawArc(pen, x + 4 * s, y - 4 * s, 8 * s, 8 * s, -50, 100);
+                g.DrawArc(pen, x + 3 * s, y - 7 * s, 14 * s, 14 * s, -50, 100);
+            }
+        }
+    }
+
     Bitmap Render(float s, bool lit, bool hologram, int tear)
     {
         Size size = Measure(s);
@@ -1234,11 +1513,55 @@ public class CapriBar : ICapriMod
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             Color edge = hologram ? red : cyan;
-            plate.Invoke(null, new object[] { g, body, s, lit ? body : Rectangle.Empty, edge, edge });
+            InvokePlate(g, body, s, lit ? body : Rectangle.Empty, edge);
             DrawEyeIcon(g, new PointF(body.Left + body.Width / 2f, body.Top + body.Height / 2f), s, lit ? cyan : hologram ? dim : ink, hologram);
         }
         if (tear > 0) ApplyTear(image, body, s, Math.Min(1f, (float)tear / TearFrames), glitchSeed + tear + 17);
         return image;
+    }
+
+    void InvokePlate(Graphics g, Rectangle body, float s, Rectangle litRect, Color edge)
+    {
+        if (plate != null)
+        {
+            try
+            {
+                ParameterInfo[] ps = plate.GetParameters();
+                if (ps.Length >= 6)
+                {
+                    object[] args = new object[ps.Length];
+                    args[0] = g;
+                    args[1] = body;
+                    args[2] = s;
+                    args[3] = litRect;
+                    args[4] = edge;
+                    args[5] = edge;
+                    for (int i = 6; i < ps.Length; i++)
+                        args[i] = ps[i].HasDefaultValue ? ps[i].DefaultValue : (ps[i].ParameterType.IsValueType ? Activator.CreateInstance(ps[i].ParameterType) : null);
+                    plate.Invoke(null, args);
+                    return;
+                }
+            }
+            catch (Exception) { }
+        }
+        float cut = Math.Max(3f, 5f * s), rimW = Math.Max(1.2f, 1.5f * s);
+        bool lit = !litRect.IsEmpty;
+        using (GraphicsPath outline = CutPlate(body, cut))
+        {
+            if (lit) using (Pen glow = new Pen(Color.FromArgb(65, edge), Math.Max(2f, 3f * s))) g.DrawPath(glow, outline);
+            using (Brush fill = new SolidBrush(PlateFill)) g.FillPath(fill, outline);
+            g.SetClip(outline);
+            int line = Math.Max(1, (int)Math.Round(s));
+            using (Pen scan = new Pen(Color.FromArgb(9, 255, 255, 255), line))
+                for (int row = body.Top; row < body.Bottom; row += Math.Max(3, (int)Math.Round(3 * s)))
+                    g.DrawLine(scan, body.Left, row + line / 2f, body.Right, row + line / 2f);
+            if (lit) using (Brush wash = new SolidBrush(Color.FromArgb(40, edge))) g.FillRectangle(wash, body);
+            g.ResetClip();
+        }
+        float inset = rimW / 2f;
+        using (GraphicsPath rim = CutPlate(new RectangleF(body.Left + inset, body.Top + inset, body.Width - rimW, body.Height - rimW), Math.Max(1f, cut - inset * 0.586f)))
+        using (Pen pen = new Pen(lit ? edge : Color.FromArgb(210, edge), rimW))
+            g.DrawPath(pen, rim);
     }
 
     static GraphicsPath CutPlate(RectangleF box, float cut)
@@ -1293,20 +1616,7 @@ public class CapriBar : ICapriMod
             }
         }
         if (tear > 0) ApplyTear(raw, body, s, Math.Min(1f, (float)tear / TearFrames), glitchSeed + tear + 31);
-
-        float opacity = lit ? 1.0f : isMinimized ? 1.0f : 1.0f;
-        if (opacity >= 0.999f) return raw;
-
-        Bitmap image = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
-        using (Graphics g = Graphics.FromImage(image))
-        using (ImageAttributes attrs = new ImageAttributes())
-        {
-            g.CompositingMode = CompositingMode.SourceCopy;
-            attrs.SetColorMatrix(new ColorMatrix { Matrix33 = opacity });
-            g.DrawImage(raw, new Rectangle(0, 0, size.Width, size.Height), 0, 0, size.Width, size.Height, GraphicsUnit.Pixel, attrs);
-        }
-        raw.Dispose();
-        return image;
+        return raw;
     }
 
     void DrawEyeIcon(Graphics g, PointF center, float s, Color colour, bool slashed)
@@ -1335,7 +1645,7 @@ public class CapriBar : ICapriMod
         Action safe = delegate
         {
             try { work(); }
-            catch (Exception error) { capri.Log("Capri Bar: " + error.Message); }
+            catch (Exception error) { capri.Log("Better Toolbar: " + error.Message); }
         };
         try { if (window != null && window.IsHandleCreated && !window.IsDisposed && window.InvokeRequired) window.BeginInvoke(safe); else safe(); }
         catch (InvalidOperationException) { safe(); }
