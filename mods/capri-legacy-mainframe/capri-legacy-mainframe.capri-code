@@ -1,14 +1,15 @@
 // capri-mod: 1
 // id: capri-legacy-mainframe
 // name: Capri Legacy // Mainframe
-// version: 1.0.1
+// version: 1.0.0
 // author: CyberPhantxm
-// description: Adds Tools, a Capri ID card, Calls, Neoni Pad, and a Points overview to the Windows Legacy Mainframe.
+// description: Brings v1.0.2 Glass Tools, interactive ID Card, Calls window, Neoni Pad, full Points hub, Peek Mode, and classic toolbar into Legacy Mainframe.
 // requires: api 3
 
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -23,31 +24,41 @@ public class CapriLegacyMainframe : ICapriMod
 
     ICapriHost capriHost;
     Assembly app;
-    Form window, mainframe;
+    Form window, mainframe, pill;
     Timer pollTimer;
-    bool injected;
+    bool injected, pausedForGlass;
 
     readonly List<Control> added = new List<Control>();
+    readonly List<KeyValuePair<Label, EventHandler>> updateHooks = new List<KeyValuePair<Label, EventHandler>>();
     ContextMenuStrip moreMenu, gamesMenu;
     LegacyToolsForm toolsForm;
     LegacyPointsForm pointsForm;
     LegacyCallsForm callsForm;
+    NeonDialog updateDialog;
 
     Color lastGround, lastRose, lastCyan;
+    int lastMainTall;
+
+    object savedPillCalls;
+    bool pillCallsCleared;
+    ToolStripRenderer savedMenuRenderer, legacyMenuRenderer;
+    Color savedMenuBackColor, savedMenuForeColor;
+    bool menuLookSwapped;
+
     public void Start(ICapriHost host)
     {
         capriHost = host;
         try
         {
-            window = host.Ui.Window;
+            window = (Form)host.GetType().GetField("capri", Any).GetValue(host);
             app = typeof(ICapriMod).Assembly;
-            if (window == null || window.IsDisposed || !window.IsHandleCreated) return;
             OnUi(delegate
             {
-                pollTimer = new Timer { Interval = 750 };
-                pollTimer.Tick += Poll;
+                if (IsLegacyActive()) TryInject();
+                else pausedForGlass = true;
+                pollTimer = new Timer { Interval = 150 };
+                pollTimer.Tick += delegate { OnPoll(); };
                 pollTimer.Start();
-                Poll(null, EventArgs.Empty);
             });
         }
         catch (Exception error)
@@ -62,84 +73,105 @@ public class CapriLegacyMainframe : ICapriMod
     {
         OnUi(delegate
         {
-            StopPolling();
+            if (pollTimer != null) { pollTimer.Stop(); pollTimer.Dispose(); pollTimer = null; }
             CleanupUi();
         });
     }
 
-    void Poll(object sender, EventArgs args)
+    void OnPoll()
     {
-        try
+        if (window == null || window.IsDisposed) return;
+
+        bool legacy = IsLegacyActive();
+        if (!legacy)
         {
-            if (window == null || window.IsDisposed)
+            if (injected && !pausedForGlass)
             {
-                StopPolling();
+                pausedForGlass = true;
+                Form ownerRef = mainframe;
+                Type mfType = mainframe != null ? mainframe.GetType() : null;
+                Type neonType = app.GetType("CapriDesktop.Neon");
                 CleanupUi();
-                return;
+                NeonDialog.ShowLive(
+                    ownerRef,
+                    mfType,
+                    neonType,
+                    "LEGACY PAUSED",
+                    "You switched to the new Mainframe.\nCapri Legacy // Mainframe is paused and will resume automatically when you switch back to Legacy.");
             }
+            return;
+        }
 
-            Form current = capriHost.Mainframe.Window;
-            if (injected && (!IsLegacyActive() || mainframe != current || mainframe.IsDisposed))
-                CleanupUi();
-            if (!IsLegacyActive() || current == null || current.IsDisposed) return;
-            if (!injected && current.Visible) TryInject();
-            if (!injected) return;
+        if (pausedForGlass)
+        {
+            pausedForGlass = false;
+            TryInject();
+            return;
+        }
 
-            bool pointsOn = PointsOn(window);
-            foreach (Control control in added)
-                if (control.Name == "legacy-mainframe-points") control.Enabled = pointsOn;
-            if (toolsForm != null && toolsForm.Visible) toolsForm.RefreshPoints();
-            if (pointsForm != null && pointsForm.Visible && !pointsOn) pointsForm.Hide();
+        if (!injected) { TryInject(); return; }
+        if (mainframe == null || mainframe.IsDisposed) { injected = false; return; }
 
-            Type neon = app.GetType("CapriDesktop.Neon");
-            Color g = ReadNeonColor(neon, "Ground", Color.Empty);
-            Color r = ReadNeonColor(neon, "Rose", Color.Empty);
-            Color c = ReadNeonColor(neon, "Cyan", Color.Empty);
-            if (g == lastGround && r == lastRose && c == lastCyan) return;
+        EnsureLegacyToolbar();
+        ApplyLegacyMenuLook();
+        SyncNewMainframeToggle();
+        KeepModsHeight();
+
+        Type neon = app.GetType("CapriDesktop.Neon");
+        Color g = ReadNeonColor(neon, "Ground", Color.Empty);
+        Color r = ReadNeonColor(neon, "Rose", Color.Empty);
+        Color c = ReadNeonColor(neon, "Cyan", Color.Empty);
+        if (g != lastGround || r != lastRose || c != lastCyan)
+        {
             lastGround = g;
             lastRose = r;
             lastCyan = c;
             SyncPopupsTheme();
         }
-        catch (Exception error)
+    }
+
+    void KeepModsHeight()
+    {
+        if (mainframe == null || mainframe.IsDisposed) return;
+        object mtObj = GetProp(mainframe, "MainTall");
+        if (!(mtObj is int)) return;
+        int mainTall = (int)mtObj;
+        if (mainTall <= 0) return;
+
+        object curModsObj = GetField(mainframe, "modsTall");
+        int curMods = curModsObj is int ? (int)curModsObj : 0;
+        if (curMods < mainTall)
         {
-            StopPolling();
-            capriHost.Log("Capri Legacy // Mainframe paused: " + error.GetType().Name);
-            CleanupUi();
+            SetFieldOrProp(mainframe, "modsTall", mainTall);
+            bool modded = GetField(mainframe, "modded") is bool && (bool)GetField(mainframe, "modded");
+            if (modded && mainTall != lastMainTall)
+            {
+                lastMainTall = mainTall;
+                RefreshMainframeLayout();
+            }
         }
-    }
-
-    void StopPolling()
-    {
-        if (pollTimer == null) return;
-        pollTimer.Stop();
-        pollTimer.Dispose();
-        pollTimer = null;
-    }
-
-    static bool PointsOn(Form capri)
-    {
-        return GetProp(capri, "PointsOn") is bool && (bool)GetProp(capri, "PointsOn");
     }
 
     void TryInject()
     {
         if (injected || window == null || window.IsDisposed) return;
-        mainframe = capriHost.Mainframe.Window;
+        mainframe = GetField(window, "mainframe") as Form;
         if (mainframe == null || mainframe.IsDisposed) return;
 
+        EnsureLegacy();
+        EnsureLegacyToolbar();
+        ApplyLegacyMenuLook();
+        SyncNewMainframeToggle();
+
         int y = 288 + 392;
-        Control toolsBtn = MakeKey("Tools", 28, y, 76, 22, delegate { OpenTools(); }, "Glass Tools & Neoni Pad");
-        Control pointsBtn = MakeKey("Points", 110, y, 78, 22, delegate { OpenPoints(); }, "Open the Points overview");
+        HookUpdateNote();
+
+        Control toolsBtn = MakeKey("Tools", 28, y, 76, 22, delegate { OpenTools(); }, "All Glass Tools & Neoni Pad");
+        Control pointsBtn = MakeKey("Points", 110, y, 78, 22, delegate { OpenPoints(); }, "Open Points & Treats");
         Control callsBtn = MakeKey("Calls", 194, y, 78, 22, delegate { OpenCalls(); }, "Open Calls window");
         Control moreBtn = null;
-        moreBtn = MakeKey("More", 278, y, 78, 22, delegate { ShowMoreMenu(moreBtn); }, "Peek mode, Hologram and Motion");
+        moreBtn = MakeKey("More", 278, y, 78, 22, delegate { ShowMoreMenu(moreBtn); }, "Peek mode, Hologram, Motion & Discord helper");
 
-        if (pointsBtn != null)
-        {
-            pointsBtn.Name = "legacy-mainframe-points";
-            pointsBtn.Enabled = PointsOn(window);
-        }
         SetFieldOrProp(moreBtn, "Chevron", true);
         moreMenu = CreateDropdown();
 
@@ -154,6 +186,176 @@ public class CapriLegacyMainframe : ICapriMod
         lastRose = ReadNeonColor(neon, "Rose", Color.Empty);
         lastCyan = ReadNeonColor(neon, "Cyan", Color.Empty);
         injected = true;
+    }
+
+    void HookUpdateNote()
+    {
+        if (mainframe == null || mainframe.IsDisposed) return;
+        foreach (Control c in mainframe.Controls)
+        {
+            Label lbl = c as Label;
+            if (lbl == null) continue;
+            Label target = lbl;
+            EventHandler h = delegate
+            {
+                string t = target.Text ?? "";
+                if (target.Top < 580 || t.Length <= 10) return;
+                if (t.IndexOf("checking", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    target.Text = "";
+                    target.Visible = false;
+                    return;
+                }
+                if (t.IndexOf("latest version", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    t.IndexOf("available", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    t.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    t.IndexOf("update", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    string msg = t;
+                    target.Text = "";
+                    target.Visible = false;
+                    if (updateDialog != null && !updateDialog.IsDisposed && updateDialog.Visible)
+                        updateDialog.SetMessage(msg);
+                    else
+                        updateDialog = NeonDialog.ShowLive(mainframe, mainframe.GetType(), app.GetType("CapriDesktop.Neon"), "UPDATES", msg);
+                }
+            };
+            target.TextChanged += h;
+            updateHooks.Add(new KeyValuePair<Label, EventHandler>(target, h));
+        }
+    }
+
+    void EnsureLegacy()
+    {
+        if (app == null || window == null || mainframe == null || IsLegacyActive()) return;
+        Type glass = app.GetType("CapriDesktop.MainframeGlass");
+        if (glass == null) return;
+        MethodInfo setLegacy = glass.GetMethod("SetLegacy", Any);
+        if (setLegacy != null) setLegacy.Invoke(null, new object[] { window, mainframe, true });
+    }
+
+    void EnsureLegacyToolbar()
+    {
+        if (window == null || window.IsDisposed) return;
+        if (pill == null || pill.IsDisposed) pill = GetField(window, "pill") as Form;
+        if (pill == null || pill.IsDisposed) return;
+
+        object ticksObj = FindFieldDeep(pill, "ticks");
+        object current = GetFieldOrProp(pill, "Calls");
+        if (current != null)
+        {
+            if (!pillCallsCleared) savedPillCalls = current;
+            pillCallsCleared = true;
+            SetFieldOrProp(pill, "Calls", null);
+            SetFieldOrProp(pill, "tear", 0);
+            if (ticksObj != null)
+            {
+                InvokeMethod(ticksObj, "Stop");
+                SetFieldOrProp(ticksObj, "Interval", 45);
+            }
+            if (pill.Visible) pill.Hide();
+            return;
+        }
+        if (ticksObj != null)
+        {
+            object iv = GetFieldOrProp(ticksObj, "Interval");
+            if (iv is int && (int)iv != 45)
+            {
+                object en = GetFieldOrProp(ticksObj, "Enabled");
+                bool wasOn = en is bool && (bool)en;
+                InvokeMethod(ticksObj, "Stop");
+                SetFieldOrProp(ticksObj, "Interval", 45);
+                if (wasOn) InvokeMethod(ticksObj, "Start");
+            }
+        }
+    }
+
+    static object FindFieldDeep(object obj, string name)
+    {
+        for (Type t = obj != null ? obj.GetType() : null; t != null; t = t.BaseType)
+        {
+            FieldInfo f = t.GetField(name, Any);
+            if (f != null) return f.GetValue(obj);
+        }
+        return null;
+    }
+
+    void ApplyLegacyMenuLook()
+    {
+        if (window == null || window.IsDisposed || mainframe == null) return;
+        ContextMenuStrip menu = GetField(window, "menu") as ContextMenuStrip;
+        if (menu == null || menu.IsDisposed) return;
+
+        if (legacyMenuRenderer == null)
+        {
+            ContextMenuStrip playerMenu = GetField(window, "playerMenu") as ContextMenuStrip;
+            if (playerMenu != null && playerMenu.Renderer != null)
+                legacyMenuRenderer = playerMenu.Renderer;
+            else
+            {
+                Type lookType = mainframe.GetType().GetNestedType("MenuLook", Any);
+                if (lookType == null) return;
+                legacyMenuRenderer = Activator.CreateInstance(lookType, true) as ToolStripRenderer;
+                if (legacyMenuRenderer == null) return;
+            }
+        }
+
+        if (menu.Renderer == legacyMenuRenderer) return;
+
+        if (!menuLookSwapped)
+        {
+            savedMenuRenderer = menu.Renderer;
+            savedMenuBackColor = menu.BackColor;
+            savedMenuForeColor = menu.ForeColor;
+            menuLookSwapped = true;
+        }
+
+        Type lt = legacyMenuRenderer.GetType();
+        Color panelCol = ReadStaticColor(lt, "Panel", menu.BackColor);
+        Color inkCol = ReadStaticColor(lt, "Ink", menu.ForeColor);
+
+        ApplyMenuStyle(menu, legacyMenuRenderer, panelCol, inkCol);
+    }
+
+    void SyncNewMainframeToggle()
+    {
+        if (mainframe == null || mainframe.IsDisposed) return;
+        object toggle = GetField(mainframe, "newMainframe");
+        if (toggle == null) return;
+        bool shouldBeOn = !IsLegacyActive();
+        object curObj = GetProp(toggle, "Checked");
+        if (curObj is bool && (bool)curObj == shouldBeOn) return;
+
+        object prevSync = GetField(mainframe, "syncing");
+        SetFieldOrProp(mainframe, "syncing", true);
+        try { SetFieldOrProp(toggle, "Checked", shouldBeOn); }
+        finally { SetFieldOrProp(mainframe, "syncing", prevSync is bool && (bool)prevSync); }
+    }
+
+    static void ApplyMenuStyle(ToolStripDropDown menu, ToolStripRenderer renderer, Color back, Color fore)
+    {
+        if (menu == null || menu.IsDisposed) return;
+        menu.Region = null;
+        menu.Renderer = renderer;
+        menu.BackColor = back;
+        menu.ForeColor = fore;
+        foreach (ToolStripItem item in menu.Items)
+        {
+            ToolStripDropDownItem dd = item as ToolStripDropDownItem;
+            if (dd != null && dd.HasDropDownItems)
+                ApplyMenuStyle(dd.DropDown, renderer, back, fore);
+        }
+        menu.Invalidate(true);
+    }
+
+    static Color ReadStaticColor(Type t, string name, Color fallback)
+    {
+        if (t == null) return fallback;
+        PropertyInfo p = t.GetProperty(name, Any);
+        if (p != null && p.PropertyType == typeof(Color)) return (Color)p.GetValue(null, null);
+        FieldInfo f = t.GetField(name, Any);
+        if (f != null && f.FieldType == typeof(Color)) return (Color)f.GetValue(null);
+        return fallback;
     }
 
     bool IsLegacyActive()
@@ -245,11 +447,11 @@ public class CapriLegacyMainframe : ICapriMod
 
     void OpenPoints()
     {
-        if (!IsLegacyActive() || !PointsOn(window)) return;
+        if (window == null || app == null) return;
         if (pointsForm != null && !pointsForm.IsDisposed && pointsForm.Visible) { pointsForm.Hide(); return; }
         if (pointsForm == null || pointsForm.IsDisposed)
         {
-            pointsForm = new LegacyPointsForm(capriHost, app, mainframe, window, OpenNativePoints);
+            pointsForm = new LegacyPointsForm(capriHost, app, mainframe, window, OpenPad);
             pointsForm.Icon = mainframe.Icon;
         }
         pointsForm.ApplyNeon();
@@ -285,48 +487,48 @@ public class CapriLegacyMainframe : ICapriMod
         else target.Activate();
     }
 
-    void OpenNativePoints()
-    {
-        if (!IsLegacyActive() || !PointsOn(window) || mainframe == null || mainframe.IsDisposed) return;
-        Type glass = app.GetType("CapriDesktop.MainframeGlass");
-        if (glass == null) return;
-        MethodInfo open = glass.GetMethod("OpenPoints", BindingFlags.Static | BindingFlags.NonPublic,
-            null, new[] { mainframe.GetType() }, null);
-        if (open != null) open.Invoke(null, new object[] { mainframe });
-        if (mainframe.Visible && pointsForm != null && pointsForm.Visible)
-            MessageBox.Show(pointsForm, "Capri Points needs the Glass Mainframe. It is unavailable on this device.",
-                "Capri Points", MessageBoxButtons.OK, MessageBoxIcon.Information);
-    }
-
     void OpenPad()
     {
-        if (!IsLegacyActive() || !PointsOn(window)) return;
-        InvokeMethod(window, "NeoniPadTool", "open", "");
-    }
+        if (window == null || app == null) return;
+        object shop = GetProp(window, "Points");
+        object care = GetProp(window, "CareState");
+        if (shop != null) InvokeMethod(shop, "SyncFromServer");
 
-    static readonly HashSet<string> ToolVerbs = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "computer", "setup", "remote", "games", "music", "workspace", "editor",
-        "maker", "memories", "gifs", "room", "folder", "rules", "commands",
-        "resources", "spend", "callmode", "security", "discord", "layers", "mixer",
-        "extras", "move", "size", "report", "errors", "privacy", "join",
-        "modrules", "pad"
-    };
+        Type glassPad = app.GetType("CapriDesktop.GlassPad");
+        if (glassPad == null) return;
+
+        Func<int, string> onTreat = delegate(int id) { return InvokeMethod(window, "GiveTreat", id) as string; };
+        Action onChanged = delegate
+        {
+            if (pointsForm != null && !pointsForm.IsDisposed && pointsForm.Visible) pointsForm.RefreshData();
+            if (toolsForm != null && !toolsForm.IsDisposed && toolsForm.Visible) toolsForm.RefreshPoints();
+        };
+        Action<string, string> onReact = delegate(string line, string emote) { InvokeMethod(window, "ReactToPad", line, emote); };
+        Action onChat = delegate { InvokeMethod(window, "OpenPadChat"); };
+
+        MethodInfo open = glassPad.GetMethod("Open", Any);
+        if (open != null) open.Invoke(null, new object[] { null, shop, care, onTreat, onChanged, onReact, onChat });
+    }
 
     void RunToolVerb(string verb)
     {
-        if (!IsLegacyActive() || mainframe == null || mainframe.IsDisposed) return;
+        if (window == null || mainframe == null || string.IsNullOrEmpty(verb)) return;
         switch (verb)
         {
             case "computer":
-                if (GetProp(window, "HerComputerOn") is bool && (bool)GetProp(window, "HerComputerOn"))
-                    InvokeMethod(window, "OpenHerComputer");
-                else capriHost.Mainframe.ShowSettings();
+                object onObj = GetProp(window, "HerComputerOn");
+                if (!(onObj is bool && (bool)onObj)) InvokeMethod(window, "ToggleHerComputer");
+                InvokeMethod(window, "OpenHerComputer");
                 break;
-            case "setup": capriHost.Mainframe.ShowSettings(); break;
-            case "remote": InvokeMethod(mainframe, "OpenGlassRemote"); break;
+            case "scanner":
+            case "weather":
+            case "doomscroll":
+            case "setup":
+                InvokeMethod(mainframe, "OpenTool", "settings");
+                break;
+            case "clips": InvokeMethod(mainframe, "OpenTool", "clips"); break;
             case "games":
-                gamesMenu = InvokeMethod(mainframe, "MiniChoices") as ContextMenuStrip;
+                if (gamesMenu == null || gamesMenu.IsDisposed) gamesMenu = InvokeMethod(mainframe, "MiniChoices") as ContextMenuStrip;
                 if (gamesMenu != null) gamesMenu.Show(Control.MousePosition);
                 break;
             case "music": InvokeMethod(window, "PlayMyMusic"); break;
@@ -341,7 +543,7 @@ public class CapriLegacyMainframe : ICapriMod
             case "commands": InvokeMethod(window, "GlassHomeCommands"); break;
             case "resources": InvokeMethod(mainframe, "ToggleResources"); break;
             case "spend": InvokeMethod(mainframe, "ToggleSpend"); break;
-            case "callmode": OpenCalls(); break;
+            case "callmode": InvokeMethod(window, "PressCallMode"); break;
             case "security": InvokeMethod(mainframe, "ShowSecurity"); break;
             case "discord": InvokeMethod(mainframe, "OpenDiscordBot"); break;
             case "layers": InvokeMethod(mainframe, "ShowLayersWindow"); break;
@@ -361,7 +563,7 @@ public class CapriLegacyMainframe : ICapriMod
     void ShowMoreMenu(Control anchor)
     {
         if (moreMenu == null || window == null || anchor == null) return;
-        DisposeMenuItems(moreMenu);
+        moreMenu.Items.Clear();
 
         bool autoHide = GetProp(window, "PeekAutoHide") is bool && (bool)GetProp(window, "PeekAutoHide");
         bool holo = GetProp(window, "HologramOn") is bool && (bool)GetProp(window, "HologramOn");
@@ -371,17 +573,53 @@ public class CapriLegacyMainframe : ICapriMod
         moreMenu.Items.Add(new ToolStripSeparator());
         moreMenu.Items.Add(new ToolStripMenuItem("Hologram", null, delegate { InvokeMethod(window, "ToggleHologram"); }) { Checked = holo });
         moreMenu.Items.Add(new ToolStripMenuItem("Toggle Motion", null, delegate { InvokeMethod(window, "ToggleMainframeMotion"); if (toolsForm != null && !toolsForm.IsDisposed) toolsForm.RefreshPoints(); }));
+        moreMenu.Items.Add(new ToolStripSeparator());
+        moreMenu.Items.Add(new ToolStripMenuItem("Copy for Discord helpers", null, delegate { CopyDiscordHelpers(); }));
 
         ShowMenu(moreMenu, anchor);
     }
 
-    static void DisposeMenuItems(ContextMenuStrip menu)
+    void CopyDiscordHelpers()
     {
-        while (menu.Items.Count > 0) menu.Items[0].Dispose();
+        if (window == null || app == null) return;
+        Type helpType = app.GetType("CapriDesktop.GlassHelpModel");
+        if (helpType == null) return;
+        MethodInfo live = helpType.GetMethod("Live", Any);
+        if (live == null) return;
+        object model = live.Invoke(null, new object[] { window, null });
+        if (model == null) return;
+        string text = InvokeMethod(model, "PlainText") as string;
+        if (string.IsNullOrEmpty(text)) return;
+
+        try { Clipboard.SetText(text); }
+        catch (Exception) { return; }
+
+        InvokeMethod(mainframe, "VoiceNote", "Copied diagnostic info for Discord helpers.", false);
     }
 
     void CleanupUi()
     {
+        foreach (KeyValuePair<Label, EventHandler> pair in updateHooks)
+            if (pair.Key != null && !pair.Key.IsDisposed) pair.Key.TextChanged -= pair.Value;
+        updateHooks.Clear();
+
+        if (pillCallsCleared && pill != null && !pill.IsDisposed)
+        {
+            SetFieldOrProp(pill, "Calls", savedPillCalls);
+            InvokeMethod(pill, "Redraw");
+        }
+        pillCallsCleared = false;
+        savedPillCalls = null;
+
+        if (menuLookSwapped && window != null && !window.IsDisposed)
+        {
+            ContextMenuStrip menu = GetField(window, "menu") as ContextMenuStrip;
+            if (menu != null && !menu.IsDisposed && savedMenuRenderer != null)
+                ApplyMenuStyle(menu, savedMenuRenderer, savedMenuBackColor, savedMenuForeColor);
+        }
+        menuLookSwapped = false;
+        savedMenuRenderer = null;
+
         if (toolsForm != null && !toolsForm.IsDisposed) { toolsForm.Close(); toolsForm.Dispose(); }
         toolsForm = null;
 
@@ -391,10 +629,10 @@ public class CapriLegacyMainframe : ICapriMod
         if (callsForm != null && !callsForm.IsDisposed) { callsForm.Close(); callsForm.Dispose(); }
         callsForm = null;
 
+        if (updateDialog != null && !updateDialog.IsDisposed) { updateDialog.Close(); updateDialog.Dispose(); }
+        updateDialog = null;
 
         if (moreMenu != null) { moreMenu.Dispose(); moreMenu = null; }
-        gamesMenu = null;
-        SvgIconCache.Clear();
 
         if (mainframe != null && !mainframe.IsDisposed)
         {
@@ -411,7 +649,7 @@ public class CapriLegacyMainframe : ICapriMod
                 c.Dispose();
             }
             added.Clear();
-            RefreshMainframeLayout();
+            if (IsLegacyActive()) RefreshMainframeLayout();
         }
         else added.Clear();
         injected = false;
@@ -432,16 +670,49 @@ public class CapriLegacyMainframe : ICapriMod
             try { work(); }
             catch (Exception error) { capriHost.Log("Capri Legacy // Mainframe: " + error.Message); }
         };
-        if (window == null || window.IsDisposed || !window.IsHandleCreated) return;
-        try { if (window.InvokeRequired) window.BeginInvoke(safe); else safe(); }
-        catch (InvalidOperationException) { }
+        try { if (window != null && window.IsHandleCreated && !window.IsDisposed && window.InvokeRequired) window.BeginInvoke(safe); else safe(); }
+        catch (InvalidOperationException) { safe(); }
     }
 
-    internal static int ReadStoreInt(ICapriHost host, string key, int minimum, int maximum)
+    internal static int ReadStoreInt(ICapriHost host, string key, int fallback)
     {
-        double value = host.Store.Number(key, minimum);
-        if (double.IsNaN(value)) return minimum;
-        return (int)Math.Max(minimum, Math.Min(maximum, value));
+        if (host == null) return fallback;
+        try
+        {
+            object store = GetProp(host, "Store");
+            if (store == null) return fallback;
+            MethodInfo m = store.GetType().GetMethod("Number", Any);
+            if (m != null)
+            {
+                object v = m.Invoke(store, new object[] { key, (double)fallback });
+                if (v is double) return (int)Math.Round((double)v);
+                if (v is int) return (int)v;
+            }
+            MethodInfo mt = store.GetType().GetMethod("Text", Any);
+            if (mt != null)
+            {
+                string s = mt.Invoke(store, new object[] { key, "" }) as string;
+                int parsed;
+                if (!string.IsNullOrEmpty(s) && int.TryParse(s, out parsed)) return parsed;
+            }
+        }
+        catch (Exception) { }
+        return fallback;
+    }
+
+    internal static void SaveStoreInt(ICapriHost host, string key, int value)
+    {
+        if (host == null) return;
+        try
+        {
+            object store = GetProp(host, "Store");
+            if (store == null) return;
+            MethodInfo m = store.GetType().GetMethod("Set", Any, null, new[] { typeof(string), typeof(string) }, null);
+            if (m != null) { m.Invoke(store, new object[] { key, value.ToString() }); return; }
+            MethodInfo md = store.GetType().GetMethod("Set", Any, null, new[] { typeof(string), typeof(double) }, null);
+            if (md != null) md.Invoke(store, new object[] { key, (double)value });
+        }
+        catch (Exception) { }
     }
 
     internal static object GetField(object obj, string name)
@@ -486,9 +757,7 @@ public class CapriLegacyMainframe : ICapriMod
     internal static object InvokeMethod(object obj, string name, params object[] args)
     {
         if (obj == null) return null;
-        Type[] types = Array.ConvertAll(args, arg => arg.GetType());
-        MethodInfo m = obj.GetType().GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
-            null, types, null);
+        MethodInfo m = obj.GetType().GetMethod(name, Any);
         return m != null ? m.Invoke(obj, args) : null;
     }
 
@@ -628,14 +897,6 @@ public class CapriLegacyMainframe : ICapriMod
         static readonly Dictionary<string, CachedIcon> Cache = new Dictionary<string, CachedIcon>(StringComparer.Ordinal);
         static IDictionary byName;
 
-        internal static void Clear()
-        {
-            foreach (CachedIcon icon in Cache.Values)
-                if (icon != null) foreach (CachedPart part in icon.Parts) part.Path.Dispose();
-            Cache.Clear();
-            byName = null;
-        }
-
         internal static bool Draw(Assembly asm, Graphics g, string name, RectangleF dest, Color col)
         {
             if (string.IsNullOrEmpty(name)) return false;
@@ -693,8 +954,7 @@ public class CapriLegacyMainframe : ICapriMod
                     bool evenOdd = GetField(part, "EvenOdd") is bool && (bool)GetField(part, "EvenOdd");
                     float opacity = GetField(part, "Opacity") is float ? (float)GetField(part, "Opacity") : 1f;
                     GraphicsPath gp = ParseSvg(data, evenOdd);
-                    if (gp.PointCount > 0) ci.Parts.Add(new CachedPart { Path = gp, Opacity = opacity });
-                    else gp.Dispose();
+                    if (gp != null && gp.PointCount > 0) ci.Parts.Add(new CachedPart { Path = gp, Opacity = opacity });
                 }
                 return ci;
             }
@@ -712,7 +972,6 @@ public class CapriLegacyMainframe : ICapriMod
             {
                 SkipSep(d, ref i);
                 if (i >= n) break;
-                int before = i;
                 if (char.IsLetter(d[i])) { cmd = d[i++]; }
                 if (cmd == '\0') break;
 
@@ -808,7 +1067,6 @@ public class CapriLegacyMainframe : ICapriMod
                         i++;
                         break;
                 }
-                if (i == before) break;
             }
             return path;
         }
@@ -937,6 +1195,98 @@ public class CapriLegacyMainframe : ICapriMod
         }
     }
 
+    sealed class NeonDialog : Form
+    {
+        readonly Type neonType;
+        readonly Label bodyLbl;
+        Point dragMouseStart, dragFormStart;
+
+        NeonDialog(Type mfType, Type neonType, string title, string message, bool confirm)
+        {
+            this.neonType = neonType;
+            Color ground = ReadNeonColor(neonType, "Ground", Color.FromArgb(18, 18, 24));
+            Color white = ReadNeonColor(neonType, "White", Color.White);
+            Color rose = ReadNeonColor(neonType, "Rose", Color.HotPink);
+            Color cyan = ReadNeonColor(neonType, "Cyan", Color.Cyan);
+
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.CenterParent;
+            ShowInTaskbar = false;
+            TopMost = true;
+            DoubleBuffered = true;
+            BackColor = ground;
+            ForeColor = white;
+            Font = NeonTypeFont(neonType, 9.5f, false);
+            ClientSize = new Size(340, 154);
+            ApplyMainframeRegion(this, 12, 4);
+
+            Label titleLbl = new Label { Text = title, ForeColor = rose, BackColor = Color.Transparent, Font = NeonDisplayFont(neonType, 14f), AutoSize = true, Location = new Point(22, 14) };
+            Control closeBtn = NewNativeKey(mfType, neonType, "", new Rectangle(296, 14, 26, 22), delegate { DialogResult = DialogResult.Cancel; Close(); }, rose);
+            SetFieldOrProp(closeBtn, "Glyph", 2);
+            bodyLbl = new Label { Text = message, ForeColor = white, BackColor = Color.Transparent, Font = NeonTypeFont(neonType, 9.5f, false), AutoSize = false, Bounds = new Rectangle(22, 50, 296, 52) };
+
+            Controls.Add(titleLbl);
+            Controls.Add(closeBtn);
+            Controls.Add(bodyLbl);
+
+            if (confirm)
+            {
+                Controls.Add(NewNativeKey(mfType, neonType, "Confirm", new Rectangle(146, 110, 84, 26), delegate { DialogResult = DialogResult.Yes; Close(); }, cyan, true));
+                Controls.Add(NewNativeKey(mfType, neonType, "Cancel", new Rectangle(236, 110, 82, 26), delegate { DialogResult = DialogResult.No; Close(); }, rose));
+            }
+            else
+            {
+                Controls.Add(NewNativeKey(mfType, neonType, "OK", new Rectangle(236, 110, 82, 26), delegate { DialogResult = DialogResult.OK; Close(); }, cyan, true));
+            }
+
+            MouseDown += StartDrag; MouseMove += MoveDrag;
+            titleLbl.MouseDown += StartDrag; titleLbl.MouseMove += MoveDrag;
+            bodyLbl.MouseDown += StartDrag; bodyLbl.MouseMove += MoveDrag;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            DrawNeonBackdrop(neonType, e.Graphics, ClientSize);
+            DrawNeonFrame(neonType, e.Graphics, ClientSize);
+        }
+
+        void StartDrag(object sender, MouseEventArgs e) { if (e.Button != MouseButtons.Left) return; dragMouseStart = Control.MousePosition; dragFormStart = Location; }
+        void MoveDrag(object sender, MouseEventArgs e) { if (e.Button != MouseButtons.Left) return; Point c = Control.MousePosition; Location = new Point(dragFormStart.X + c.X - dragMouseStart.X, dragFormStart.Y + c.Y - dragMouseStart.Y); }
+
+        internal void SetMessage(string message)
+        {
+            bodyLbl.Text = message ?? "";
+            Invalidate();
+        }
+
+        internal static bool Confirm(Form owner, Type mfType, Type neonType, string title, string message)
+        {
+            using (NeonDialog d = new NeonDialog(mfType, neonType, title, message, true))
+            {
+                if (owner == null || owner.IsDisposed || !owner.Visible) d.StartPosition = FormStartPosition.CenterScreen;
+                return (owner != null && !owner.IsDisposed && owner.Visible ? d.ShowDialog(owner) : d.ShowDialog()) == DialogResult.Yes;
+            }
+        }
+
+        internal static NeonDialog ShowLive(Form owner, Type mfType, Type neonType, string title, string message)
+        {
+            NeonDialog d = new NeonDialog(mfType, neonType, title, message, false);
+            if (owner != null && !owner.IsDisposed && owner.Visible)
+            {
+                d.StartPosition = FormStartPosition.Manual;
+                d.Location = new Point(owner.Left + (owner.Width - d.Width) / 2, owner.Top + (owner.Height - d.Height) / 2);
+                d.Show(owner);
+            }
+            else
+            {
+                d.StartPosition = FormStartPosition.CenterScreen;
+                d.Show();
+            }
+            return d;
+        }
+    }
+
     sealed class WheelList : Panel
     {
         readonly Panel inner;
@@ -959,7 +1309,7 @@ public class CapriLegacyMainframe : ICapriMod
         {
             SuspendLayout();
             inner.SuspendLayout();
-            while (inner.Controls.Count > 0) inner.Controls[0].Dispose();
+            inner.Controls.Clear();
             int y = 0;
             foreach (Control r in rows)
             {
@@ -982,7 +1332,7 @@ public class CapriLegacyMainframe : ICapriMod
         {
             SuspendLayout();
             inner.SuspendLayout();
-            while (inner.Controls.Count > 0) inner.Controls[0].Dispose();
+            inner.Controls.Clear();
             int rows = (tiles.Count + cols - 1) / cols;
             for (int i = 0; i < tiles.Count; i++)
             {
@@ -1041,9 +1391,7 @@ public class CapriLegacyMainframe : ICapriMod
 
         internal void UpdateMeter(float r, Color f, Color t)
         {
-            float next = Math.Max(0f, Math.Min(1f, r));
-            if (next == ratio && f == fill && t == track) return;
-            ratio = next;
+            ratio = Math.Max(0f, Math.Min(1f, r));
             fill = f; track = t;
             Invalidate();
         }
@@ -1083,7 +1431,7 @@ public class CapriLegacyMainframe : ICapriMod
                 Size sz = TextRenderer.MeasureText(text, font, new Size(200, 18), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
                 Size = new Size(Math.Max(64, sz.Width + 20), 18);
             }
-            if (changed) Invalidate();
+            Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1134,7 +1482,7 @@ public class CapriLegacyMainframe : ICapriMod
             LoadFaces();
             animTimer = new Timer { Interval = 50 };
             animTimer.Tick += delegate { TickAnim(); };
-            VisibleChanged += delegate { if (Visible) animTimer.Start(); else animTimer.Stop(); };
+            animTimer.Start();
         }
 
         void LoadFaces()
@@ -1268,11 +1616,6 @@ public class CapriLegacyMainframe : ICapriMod
             if (MotionOff())
             {
                 foreach (EyeLayer eye in eyes) eye.Gaze = PointF.Empty;
-                if (clickedAt != DateTime.MinValue)
-                {
-                    clickedAt = DateTime.MinValue;
-                    Invalidate();
-                }
                 return;
             }
             Point cur = PointToClient(Cursor.Position);
@@ -1577,6 +1920,7 @@ public class CapriLegacyMainframe : ICapriMod
         readonly CapriPortraitBox banner;
         readonly Panel listPanel, checksPanel;
         int selectedMode;
+        bool callModeLocal, micLocal;
         Point dragMouseStart, dragFormStart;
 
         static readonly string[] Names = { "HOLOCALL", "FULL SIZE", "CAPRI CAMERA", "ROOM", "PHONE" };
@@ -1673,7 +2017,7 @@ public class CapriLegacyMainframe : ICapriMod
             startBtn.Invalidate();
 
             listPanel.SuspendLayout();
-            while (listPanel.Controls.Count > 0) listPanel.Controls[0].Dispose();
+            listPanel.Controls.Clear();
             int y = 0;
             for (int i = 0; i < Names.Length; i++)
             {
@@ -1711,7 +2055,9 @@ public class CapriLegacyMainframe : ICapriMod
                 Label l1 = new Label { Text = Names[i], ForeColor = selected ? cyan : rose, Font = titleFont, AutoSize = true, Location = new Point(48, 7), Cursor = Cursors.Hand };
                 Label l2 = new Label { Text = Subs[i], ForeColor = faint, Font = subFont, AutoSize = false, AutoEllipsis = true, Bounds = new Rectangle(48, 25, card.Width - 56, 16), Cursor = Cursors.Hand };
                 EventHandler click = delegate { selectedMode = mode; RefreshData(); };
+                EventHandler dblClick = delegate { selectedMode = mode; InvokeMethod(capri, "GlassCallToggle", mode); RefreshData(); };
                 card.Click += click; l1.Click += click; l2.Click += click;
+                card.DoubleClick += dblClick; l1.DoubleClick += dblClick; l2.DoubleClick += dblClick;
                 card.Controls.Add(l1);
                 card.Controls.Add(l2);
                 listPanel.Controls.Add(card);
@@ -1720,13 +2066,13 @@ public class CapriLegacyMainframe : ICapriMod
             listPanel.ResumeLayout();
 
             checksPanel.SuspendLayout();
-            while (checksPanel.Controls.Count > 0) checksPanel.Controls[0].Dispose();
+            checksPanel.Controls.Clear();
             object cmProp = GetFieldOrProp(capri, "CallModeOn") ?? GetFieldOrProp(capri, "CallMode");
-            bool callModeOn = cmProp is bool && (bool)cmProp;
+            bool callModeOn = cmProp is bool ? (bool)cmProp : callModeLocal;
             object micProp = GetFieldOrProp(capri, "VoiceInMic");
-            bool micOn = micProp is bool && (bool)micProp;
-            checksPanel.Controls.Add(MakeCheck("CALL MODE (BETA)", callModeOn, 0, 152, rose, cyan, white, subFont, delegate { InvokeMethod(capri, "PressCallMode"); RefreshData(); }));
-            checksPanel.Controls.Add(MakeCheck("HER VOICE IN YOUR MIC", micOn, 156, 200, rose, cyan, white, subFont, delegate { InvokeMethod(capri, "ToggleVoiceInMic"); RefreshData(); }));
+            bool micOn = micProp is bool ? (bool)micProp : micLocal;
+            checksPanel.Controls.Add(MakeCheck("CALL MODE (BETA)", callModeOn, 0, 152, rose, cyan, white, subFont, delegate { callModeLocal = !callModeOn; InvokeMethod(capri, "PressCallMode"); RefreshData(); }));
+            checksPanel.Controls.Add(MakeCheck("HER VOICE IN YOUR MIC", micOn, 156, 200, rose, cyan, white, subFont, delegate { micLocal = !micOn; InvokeMethod(capri, "ToggleVoiceInMic"); RefreshData(); }));
             checksPanel.ResumeLayout();
         }
 
@@ -1823,8 +2169,8 @@ public class CapriLegacyMainframe : ICapriMod
             ShowInTaskbar = false;
             DoubleBuffered = true;
 
-            int savedW = ReadStoreInt(host, "tools_w", MinW, Math.Max(MinW, Screen.FromControl(mainframe).WorkingArea.Width));
-            int savedH = ReadStoreInt(host, "tools_h", MinH, Math.Max(MinH, Screen.FromControl(mainframe).WorkingArea.Height));
+            int savedW = Math.Max(MinW, ReadStoreInt(host, "tools_w", MinW));
+            int savedH = Math.Max(MinH, ReadStoreInt(host, "tools_h", MinH));
             ClientSize = new Size(savedW, savedH);
 
             Color rose = ReadNeonColor(neonType, "Rose", Color.HotPink);
@@ -1910,7 +2256,7 @@ public class CapriLegacyMainframe : ICapriMod
 
         void OnIdCardPaint(object sender, PaintEventArgs e)
         {
-            object shop = PointsOn(capri) ? GetProp(capri, "Points") : null;
+            object shop = GetProp(capri, "Points");
             bool gold = shop != null && GetProp(shop, "GoldFrame") is bool && (bool)GetProp(shop, "GoldFrame");
             Color border = gold ? Color.FromArgb(244, 214, 70) : ReadNeonColor(neonType, "Edge", Color.FromArgb(70, 50, 60));
             Color rule = Color.FromArgb(65, ReadNeonColor(neonType, "Rose", Color.HotPink));
@@ -1979,8 +2325,8 @@ public class CapriLegacyMainframe : ICapriMod
             if (resizing)
             {
                 Point c = Control.MousePosition;
-                int nw = Math.Min(Math.Max(MinW, Screen.FromControl(this).WorkingArea.Width), Math.Max(MinW, resizeStartSize.Width + c.X - dragMouseStart.X));
-                int nh = Math.Min(Math.Max(MinH, Screen.FromControl(this).WorkingArea.Height), Math.Max(MinH, resizeStartSize.Height + c.Y - dragMouseStart.Y));
+                int nw = Math.Max(MinW, resizeStartSize.Width + c.X - dragMouseStart.X);
+                int nh = Math.Max(MinH, resizeStartSize.Height + c.Y - dragMouseStart.Y);
                 if (nw != ClientSize.Width || nh != ClientSize.Height)
                 {
                     ClientSize = new Size(nw, nh);
@@ -1998,8 +2344,8 @@ public class CapriLegacyMainframe : ICapriMod
             {
                 resizing = false;
                 LayoutChrome();
-                host.Store.Set("tools_w", (double)ClientSize.Width);
-                host.Store.Set("tools_h", (double)ClientSize.Height);
+                SaveStoreInt(host, "tools_w", ClientSize.Width);
+                SaveStoreInt(host, "tools_h", ClientSize.Height);
                 RefreshData();
                 Invalidate();
             }
@@ -2087,35 +2433,31 @@ public class CapriLegacyMainframe : ICapriMod
             Color white = ReadNeonColor(neonType, "White", Color.White);
             Color dash = ReadNeonColor(neonType, "Dash", Color.FromArgb(45, 45, 55));
 
-            object shop = PointsOn(capri) ? GetProp(capri, "Points") : null;
+            object shop = GetProp(capri, "Points");
             string bal = shop != null ? (GetProp(shop, "BalanceText") as string ?? "0") : "0";
-            string points = shop == null ? "POINTS OFF" : bal + " PTS";
-            if (idPtsBtn.Text != points) idPtsBtn.Text = points;
-            idPtsBtn.Enabled = padBtn.Enabled = shop != null;
+            idPtsBtn.Text = bal + " PTS";
+            idPtsBtn.Invalidate();
 
             int balNum = shop != null && GetProp(shop, "Balance") is int ? (int)GetProp(shop, "Balance") : 0;
             string title = shop != null ? (GetProp(shop, "Title") as string) : null;
             titleBadge.SetBadge(title, rose, white);
 
             int need = Math.Max(0, 80 - balNum);
-            maxBar.Visible = idToMaxLbl.Visible = shop != null;
-            if (shop != null)
-            {
-                maxBar.UpdateMeter(Math.Min(1f, balNum / 80f), rose, dash);
-                idToMaxLbl.Text = need == 0 ? "80+ PTS" : need + " TO MAX 1H";
-            }
+            maxBar.UpdateMeter(Math.Min(1f, balNum / 80f), rose, dash);
+            idToMaxLbl.Text = need == 0 ? "MAX 1H READY" : need + " TO MAX 1H";
 
             brainVal.Text = (InvokeMethod(capri, "GlassHomeBrain") as string ?? "OFF").ToUpperInvariant();
             voiceVal.Text = (InvokeMethod(capri, "GlassHomeVoice") as string ?? "OFF").ToUpperInvariant();
             hearVal.Text = (InvokeMethod(capri, "GlassHomeHearing") as string ?? "AUTO").ToUpperInvariant();
-            secVal.Text = InvokeMethod(capri, "GlassHomeSecurity") as string ?? "";
+            secVal.Text = "CUSTOM";
 
             Type gm = asm.GetType("CapriDesktop.GlassMotion");
             PropertyInfo effP = gm != null ? gm.GetProperty("Effective", Any) : null;
             object modeObj = effP != null ? effP.GetValue(null, null) : null;
             string modeName = modeObj != null ? modeObj.ToString().ToUpperInvariant() : "LIGHT";
             if (modeName == "REDUCED") modeName = "LIGHT";
-            if (motionBtn.Text != modeName) motionBtn.Text = modeName;
+            motionBtn.Text = modeName;
+            motionBtn.Invalidate();
 
             RefreshUsing();
             idCard.Invalidate();
@@ -2123,6 +2465,41 @@ public class CapriLegacyMainframe : ICapriMod
 
         void CycleMotion()
         {
+            try
+            {
+                Type gm = asm.GetType("CapriDesktop.GlassMotion");
+                Type modeEnum = asm.GetType("CapriDesktop.GlassMotionMode");
+                if (gm != null && modeEnum != null)
+                {
+                    PropertyInfo effP = gm.GetProperty("Effective", Any);
+                    object cur = effP != null ? effP.GetValue(null, null) : null;
+                    int idx = cur != null ? Convert.ToInt32(cur) : 0;
+                    int next = (idx + 1) % 3;
+                    object nextEnum = Enum.ToObject(modeEnum, next);
+
+                    MethodInfo setM = capri.GetType().GetMethod("SetMainframeMotion", Any);
+                    if (setM != null)
+                    {
+                        ParameterInfo[] ps = setM.GetParameters();
+                        if (ps.Length == 1)
+                        {
+                            setM.Invoke(capri, new[] { ps[0].ParameterType == typeof(int) ? (object)next : nextEnum });
+                            return;
+                        }
+                    }
+                    object prefs = GetField(capri, "preferences");
+                    if (prefs != null)
+                    {
+                        SetFieldOrProp(prefs, "MainframeMotion", next);
+                        InvokeMethod(capri, "SavePreferences");
+                    }
+                    PropertyInfo modeP = gm.GetProperty("Mode", Any);
+                    if (modeP != null && modeP.CanWrite) { modeP.SetValue(null, nextEnum, null); return; }
+                    FieldInfo modeF = gm.GetField("Mode", Any);
+                    if (modeF != null) { modeF.SetValue(null, nextEnum); return; }
+                }
+            }
+            catch (Exception) { }
             InvokeMethod(capri, "ToggleMainframeMotion");
         }
 
@@ -2172,7 +2549,6 @@ public class CapriLegacyMainframe : ICapriMod
                 if (activeCat >= 0 && cat != activeCat) continue;
 
                 string id = GetField(tool, "Id") as string ?? "";
-                if (!ToolVerbs.Contains(id)) continue;
                 string name = GetField(tool, "Name") as string ?? "";
                 string icon = GetField(tool, "Icon") as string ?? "";
                 string caption = GetField(tool, "Caption") as string ?? "";
@@ -2202,14 +2578,14 @@ public class CapriLegacyMainframe : ICapriMod
         readonly Assembly asm;
         readonly Type mfType, neonType;
         readonly Form capri;
-        readonly Action onOpenShop;
+        readonly Action onOpenPad;
 
-        readonly Label titleLabel, balanceLabel;
-        readonly Control shopBtn;
+        readonly Label titleLabel, balanceLabel, statusLabel;
         readonly Control closeBtn;
         readonly Control[] tabBtns = new Control[5];
         readonly WheelList list;
         int activeTab;
+        int confirmRewardId = -1;
         Point dragMouseStart, dragFormStart;
         bool resizing;
         Size resizeStartSize;
@@ -2221,12 +2597,12 @@ public class CapriLegacyMainframe : ICapriMod
 
         protected override void OnPaintBackground(PaintEventArgs e) { }
 
-        internal LegacyPointsForm(ICapriHost host, Assembly asm, Form mainframe, Form capri, Action onOpenShop)
+        internal LegacyPointsForm(ICapriHost host, Assembly asm, Form mainframe, Form capri, Action onOpenPad)
         {
             this.host = host;
             this.asm = asm;
             this.capri = capri;
-            this.onOpenShop = onOpenShop;
+            this.onOpenPad = onOpenPad;
             mfType = mainframe.GetType();
             neonType = asm.GetType("CapriDesktop.Neon");
 
@@ -2236,8 +2612,8 @@ public class CapriLegacyMainframe : ICapriMod
             ShowInTaskbar = false;
             DoubleBuffered = true;
 
-            int savedW = ReadStoreInt(host, "points_w", MinW, Math.Max(MinW, Screen.FromControl(mainframe).WorkingArea.Width));
-            int savedH = ReadStoreInt(host, "points_h", MinH, Math.Max(MinH, Screen.FromControl(mainframe).WorkingArea.Height));
+            int savedW = Math.Max(MinW, ReadStoreInt(host, "points_w", MinW));
+            int savedH = Math.Max(MinH, ReadStoreInt(host, "points_h", MinH));
             ClientSize = new Size(savedW, savedH);
 
             Color rose = ReadNeonColor(neonType, "Rose", Color.HotPink);
@@ -2251,16 +2627,15 @@ public class CapriLegacyMainframe : ICapriMod
             for (int i = 0; i < tabs.Length; i++)
             {
                 int idx = i;
-                Control b = NewNativeKey(mfType, neonType, tabs[i], new Rectangle(24 + i * 70, 54, 66, 24), delegate { activeTab = idx; list.ResetScroll(); RefreshData(); }, rose);
+                Control b = NewNativeKey(mfType, neonType, tabs[i], new Rectangle(24 + i * 70, 54, 66, 24), delegate { activeTab = idx; confirmRewardId = -1; list.ResetScroll(); RefreshData(); }, rose);
                 tabBtns[i] = b;
                 Controls.Add(b);
             }
 
             list = new WheelList { Bounds = new Rectangle(24, 88, 356, 416) };
-            shopBtn = NewNativeKey(mfType, neonType, "OPEN CAPRI POINTS", new Rectangle(24, 504, 160, 24),
-                delegate { if (PointsOn(capri)) onOpenShop(); }, rose);
+            statusLabel = new Label { Text = "", AutoSize = false, BackColor = Color.Transparent, Bounds = new Rectangle(24, 510, 356, 20) };
 
-            Controls.AddRange(new Control[] { titleLabel, balanceLabel, closeBtn, list, shopBtn });
+            Controls.AddRange(new Control[] { titleLabel, balanceLabel, closeBtn, list, statusLabel });
 
             MouseDown += OnFormMouseDown; MouseMove += OnFormMouseMove; MouseUp += OnFormMouseUp;
             titleLabel.MouseDown += StartDrag; titleLabel.MouseMove += MoveDrag;
@@ -2279,7 +2654,7 @@ public class CapriLegacyMainframe : ICapriMod
             for (int i = 0; i < tabBtns.Length; i++)
                 tabBtns[i].Bounds = new Rectangle(24 + i * (tabW + gap), 54, tabW, 24);
             list.Bounds = new Rectangle(24, 88, w - 48, h - 124);
-            shopBtn.Location = new Point(24, h - 30);
+            statusLabel.Bounds = new Rectangle(24, h - 30, w - 48, 20);
             ResumeLayout(false);
         }
 
@@ -2305,8 +2680,8 @@ public class CapriLegacyMainframe : ICapriMod
             if (resizing)
             {
                 Point c = Control.MousePosition;
-                int nw = Math.Min(Math.Max(MinW, Screen.FromControl(this).WorkingArea.Width), Math.Max(MinW, resizeStartSize.Width + c.X - dragMouseStart.X));
-                int nh = Math.Min(Math.Max(MinH, Screen.FromControl(this).WorkingArea.Height), Math.Max(MinH, resizeStartSize.Height + c.Y - dragMouseStart.Y));
+                int nw = Math.Max(MinW, resizeStartSize.Width + c.X - dragMouseStart.X);
+                int nh = Math.Max(MinH, resizeStartSize.Height + c.Y - dragMouseStart.Y);
                 if (nw != ClientSize.Width || nh != ClientSize.Height)
                 {
                     ClientSize = new Size(nw, nh);
@@ -2324,8 +2699,8 @@ public class CapriLegacyMainframe : ICapriMod
             {
                 resizing = false;
                 LayoutChrome();
-                host.Store.Set("points_w", (double)ClientSize.Width);
-                host.Store.Set("points_h", (double)ClientSize.Height);
+                SaveStoreInt(host, "points_w", ClientSize.Width);
+                SaveStoreInt(host, "points_h", ClientSize.Height);
                 RefreshData();
                 Invalidate();
             }
@@ -2353,7 +2728,7 @@ public class CapriLegacyMainframe : ICapriMod
             BackColor = ground; ForeColor = white; Font = NeonTypeFont(neonType, 9.5f, false);
             titleLabel.ForeColor = rose; titleLabel.Font = NeonDisplayFont(neonType, 16f);
             balanceLabel.ForeColor = cyan; balanceLabel.Font = NeonTypeFont(neonType, 9.5f, true);
-            SetFieldOrProp(shopBtn, "Accent", cyan);
+            statusLabel.ForeColor = faint; statusLabel.Font = ReadMonoFont(asm, 8.5f);
 
             SetFieldOrProp(closeBtn, "Accent", rose); closeBtn.Invalidate();
             list.BackColor = ground;
@@ -2366,9 +2741,9 @@ public class CapriLegacyMainframe : ICapriMod
 
         internal void RefreshData()
         {
-            object shop = PointsOn(capri) ? GetProp(capri, "Points") : null;
-            if (shop == null) { Hide(); return; }
-            object care = activeTab == 1 ? GetProp(capri, "CareState") : null;
+            object shop = GetProp(capri, "Points");
+            object care = GetProp(capri, "CareState");
+            if (shop == null) return;
 
             string bal = GetProp(shop, "BalanceText") as string ?? "0";
             string title = GetProp(shop, "Title") as string;
@@ -2401,13 +2776,77 @@ public class CapriLegacyMainframe : ICapriMod
 
         void BuildMax(List<Control> rows, object shop, Color band, Color white, Color faint, Color cyan, Color rose, Color amber)
         {
-            rows.Add(MakeSectionHeader("BRAIN PASSES", "", rose, faint));
-            object ends = GetProp(shop, "MaxEnds");
-            if (object.Equals(GetProp(shop, "MaxActive"), true) && ends is DateTimeOffset)
-                rows.Add(MakeInfoRow("Active pass", "Until " + ((DateTimeOffset)ends).ToLocalTime().ToString("HH:mm"), band, white, cyan));
-            rows.Add(MakeInfoRow("Claude Max", "See offers in Capri Points", band, white, faint));
-            if (GetProp(shop, "EmberOpen") is bool && (bool)GetProp(shop, "EmberOpen"))
-                rows.Add(MakeInfoRow("Meta Ember", "See offers in Capri Points", band, white, faint));
+            int rw = RowW;
+            int balNum = GetProp(shop, "Balance") is int ? (int)GetProp(shop, "Balance") : 0;
+
+            Panel hero = new Panel { Size = new Size(rw, 66), BackColor = band };
+            hero.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen p = new Pen(rose, 1f)) pe.Graphics.DrawRectangle(p, 0, 0, hero.Width - 1, hero.Height - 1);
+                SvgIconCache.Draw(asm, pe.Graphics, "brain", new RectangleF(10, 8, 28, 28), cyan);
+            };
+            hero.Controls.Add(new Label { Text = "MAX INTELLIGENCE", ForeColor = cyan, Font = NeonDisplayFont(neonType, 12f), AutoSize = true, Location = new Point(46, 6) });
+            hero.Controls.Add(new Label { Text = "HER CLAUDE BRAIN, NOT HER FREE ONE", ForeColor = rose, Font = ReadMonoFont(asm, 7.5f), AutoSize = true, Location = new Point(46, 25) });
+            hero.Controls.Add(new Label { Text = "✓ SMARTER REPLIES   ✓ READS SCREEN   ✓ LONGER JOBS", ForeColor = white, Font = ReadMonoFont(asm, 7.2f), AutoSize = true, Location = new Point(10, 46) });
+            rows.Add(hero);
+
+            string note = GetFieldOrProp(shop, "MaxNote") as string;
+            object endsObj = GetFieldOrProp(shop, "MaxEnds");
+            if (endsObj is DateTimeOffset && ((DateTimeOffset)endsObj) > DateTimeOffset.Now)
+                rows.Add(MakeInfoRow("Active Pass", "Until " + ((DateTimeOffset)endsObj).ToLocalTime().ToString("HH:mm"), band, white, cyan));
+            if (!string.IsNullOrEmpty(note))
+                rows.Add(MakeInfoRow("Status", note, band, white, faint));
+
+            bool redeeming = GetFieldOrProp(shop, "Redeeming") is bool && (bool)GetFieldOrProp(shop, "Redeeming");
+            string[] passes = GetField(shop.GetType(), "Passes") as string[] ?? new[] { "1 HOUR", "1 DAY" };
+            int[] prices = GetField(shop.GetType(), "PassPrices") as int[] ?? new[] { 80, 290 };
+            int[] replies = GetField(shop.GetType(), "PassReplies") as int[] ?? new[] { 150, 600 };
+
+            rows.Add(MakeSectionHeader("CLAUDE MAX PASSES", "shared daily pool", rose, faint));
+            for (int i = 0; i < passes.Length; i++)
+            {
+                int passId = i, cost = i < prices.Length ? prices[i] : 0, rep = i < replies.Length ? replies[i] : 0;
+                bool canBuy = InvokeMethod(shop, "CanBuyPass", passId) is bool && (bool)InvokeMethod(shop, "CanBuyPass", passId);
+                string label = passes[i];
+                int need = Math.Max(0, cost - balNum);
+                string sub = need > 0 ? "🔒 Need " + need + " more points · up to " + rep + " replies" : "up to " + rep + " replies";
+                rows.Add(MakeActionRow(label, sub, redeeming ? "..." : "◇ " + cost + " PTS", canBuy && !redeeming, band, rose, need > 0 ? amber : faint, canBuy ? cyan : rose, delegate
+                {
+                    if (cost > 50 && !NeonDialog.Confirm(this, mfType, neonType, "CONFIRM PURCHASE", "Redeem Claude Max " + label + " for " + cost + " points?")) return;
+                    InvokeMethod(capri, "RedeemPointsPass", null, passId);
+                    statusLabel.Text = "Redeeming " + label + "...";
+                    RefreshData();
+                }));
+            }
+
+            rows.Add(MakeInfoRow("◆ MAX PASSES OPEN", "shared daily pool", band, cyan, faint));
+
+            string[] emberPasses = GetField(shop.GetType(), "EmberPasses") as string[] ?? new[] { "1 HOUR", "1 DAY" };
+            int[] emberPrices = GetField(shop.GetType(), "EmberPrices") as int[] ?? new[] { 15, 45 };
+            int[] emberReplies = GetField(shop.GetType(), "EmberReplies") as int[] ?? new[] { 150, 500 };
+
+            rows.Add(MakeSectionHeader("META EMBER 1.1 MAX", "LIMITED TIME", rose, faint));
+            for (int i = 0; i < emberPasses.Length; i++)
+            {
+                int passId = 2 + i, cost = i < emberPrices.Length ? emberPrices[i] : 0, rep = i < emberReplies.Length ? emberReplies[i] : 0;
+                bool canBuy = InvokeMethod(shop, "CanBuyPass", passId) is bool && (bool)InvokeMethod(shop, "CanBuyPass", passId);
+                string label = emberPasses[i];
+                rows.Add(MakeActionRow(label, "up to " + rep + " replies", redeeming ? "..." : "◇ " + cost + " PTS", canBuy && !redeeming, band, amber, faint, canBuy ? amber : rose, delegate
+                {
+                    if (cost > 50 && !NeonDialog.Confirm(this, mfType, neonType, "CONFIRM PURCHASE", "Redeem Ember 1.1 " + label + " for " + cost + " points?")) return;
+                    InvokeMethod(capri, "RedeemPointsPass", null, passId);
+                    statusLabel.Text = "Redeeming Ember " + label + "...";
+                    RefreshData();
+                }));
+            }
+
+            object today = InvokeMethod(shop, "TodayTotal", DateTimeOffset.Now);
+            rows.Add(MakeActionRow("EARN MORE", "+" + (today ?? 0) + " of 138 today", "MISSIONS ▶", true, band, rose, faint, rose, delegate
+            {
+                activeTab = 2;
+                list.ResetScroll();
+                RefreshData();
+            }));
         }
 
         void BuildTreats(List<Control> rows, object care, Color band, Color white, Color faint, Color cyan, Color rose, Color amber, Color dash)
@@ -2435,6 +2874,9 @@ public class CapriLegacyMainframe : ICapriMod
                 Font mFont = ReadMonoFont(asm, 8f);
                 careCard.Controls.Add(new Label { Text = "CAPRI CARE", ForeColor = rose, Font = hFont, AutoSize = true, Location = new Point(8, 6) });
                 careCard.Controls.Add(new Label { Text = "IN " + roomName, ForeColor = cyan, Font = mFont, AutoSize = true, Location = new Point(92, 7) });
+                Control openPadBtn = NewNativeKey(mfType, neonType, "OPEN PAD >", new Rectangle(rw - 96, 6, 88, 22), delegate { if (onOpenPad != null) onOpenPad(); }, cyan);
+                openPadBtn.BackColor = band;
+                careCard.Controls.Add(openPadBtn);
 
                 int sw = (rw - 32) / 3;
                 AddCareStat(careCard, "FULL", full, 8, 30, sw, amber, dash, white, mFont);
@@ -2471,12 +2913,19 @@ public class CapriLegacyMainframe : ICapriMod
                 int id = (int)GetField(item, "Id");
                 string name = GetField(item, "Name") as string ?? "";
                 int cost = (int)GetField(item, "Cost");
+                string tag = GetField(item, "EffectTag") as string ?? "";
                 bool isUpgrade = kindName == "Upgrade";
                 bool owned = isUpgrade && care != null && (bool)InvokeMethod(care, "HasUpgrade", id);
                 int count = !isUpgrade && care != null && InvokeMethod(care, "CountOf", id) is int ? (int)InvokeMethod(care, "CountOf", id) : 0;
                 string title = count > 0 ? name + "  x" + count : name;
 
-                rows.Add(MakeInfoRow(title, owned ? "Owned" : cost + " pts", band, white, cyan));
+                rows.Add(MakeActionRow(title, tag, owned ? "Owned" : cost + " pts", !owned, band, white, faint, owned ? rose : cyan, delegate
+                {
+                    if (cost > 50 && !NeonDialog.Confirm(this, mfType, neonType, "CONFIRM PURCHASE", "Spend " + cost + " points on " + name + "?")) return;
+                    string err = InvokeMethod(capri, "GiveTreat", id) as string;
+                    statusLabel.Text = string.IsNullOrEmpty(err) ? "Sent " + name + "!" : err;
+                    RefreshData();
+                }));
             }
         }
 
@@ -2506,8 +2955,20 @@ public class CapriLegacyMainframe : ICapriMod
             donCard.Controls.Add(new Label { Text = "Only this payout is at stake.", ForeColor = faint, Font = subFont, AutoSize = true, Location = new Point(56, 40) });
             donCard.Controls.Add(new Label { Text = "Your balance is never bet.", ForeColor = faint, Font = subFont, AutoSize = true, Location = new Point(56, 54) });
 
-            donCard.Controls.Add(new Label { Text = isDouble ? "ON" : "OFF", ForeColor = isDouble ? cyan : faint,
-                Font = subFont, AutoSize = true, Location = new Point(rw - 42, 28) });
+            Panel sw = new Panel { Bounds = new Rectangle(rw - 54, 26, 42, 22), BackColor = Color.Transparent, Cursor = Cursors.Hand };
+            sw.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen p = new Pen(isDouble ? cyan : rose, 1f)) pe.Graphics.DrawRectangle(p, 0, 0, sw.Width - 1, sw.Height - 1);
+                using (Brush b = new SolidBrush(isDouble ? cyan : rose))
+                    pe.Graphics.FillRectangle(b, isDouble ? sw.Width - 20 : 3, 3, 17, sw.Height - 6);
+            };
+            sw.Click += delegate
+            {
+                InvokeMethod(shop, "SetDouble", !isDouble);
+                statusLabel.Text = !isDouble ? "Double or Nothing enabled." : "Double or Nothing disabled.";
+                RefreshData();
+            };
+            donCard.Controls.Add(sw);
             rows.Add(donCard);
 
             Panel head = new Panel { Size = new Size(rw, 22), BackColor = Color.Transparent };
@@ -2527,6 +2988,18 @@ public class CapriLegacyMainframe : ICapriMod
 
             for (int i = 0; i < missions.Length; i++)
             {
+                if (i == 5)
+                {
+                    Panel arc = new Panel { Size = new Size(rw, 44), BackColor = band };
+                    arc.Controls.Add(new Label { Text = "ARCADE ROUNDS", ForeColor = faint, Font = titleFont, AutoSize = true, Location = new Point(8, 5) });
+                    arc.Controls.Add(new Label { Text = "AFTER 1.0", ForeColor = Color.FromArgb(244, 214, 70), Font = ReadMonoFont(asm, 6.8f), AutoSize = true, Location = new Point(118, 6) });
+                    arc.Controls.Add(new BarMeter(0f, rose, dash) { Bounds = new Rectangle(8, 28, rw - 178, 4) });
+                    arc.Controls.Add(new Label { Text = "TODAY 0/4", ForeColor = faint, Font = subFont, AutoSize = false, TextAlign = ContentAlignment.TopRight, Bounds = new Rectangle(rw - 166, 5, 72, 14) });
+                    arc.Controls.Add(new Label { Text = "+3 / 3 ROUNDS", ForeColor = cyan, Font = subFont, AutoSize = false, TextAlign = ContentAlignment.TopRight, Bounds = new Rectangle(rw - 92, 5, 86, 14) });
+                    arc.Controls.Add(new Label { Text = "0/3 PING PONG, SNAKE...", ForeColor = faint, Font = ReadMonoFont(asm, 7f), AutoSize = false, TextAlign = ContentAlignment.TopRight, Bounds = new Rectangle(rw - 166, 22, 160, 14) });
+                    rows.Add(arc);
+                }
+
                 int doneToday = InvokeMethod(shop, "Today", i, now) is int ? (int)InvokeMethod(shop, "Today", i, now) : 0;
                 int prog = InvokeMethod(shop, "Progress", i) is int ? (int)InvokeMethod(shop, "Progress", i) : 0;
                 int goal = i < goals.Length ? goals[i] : 1;
@@ -2567,22 +3040,62 @@ public class CapriLegacyMainframe : ICapriMod
                 {
                     int id = order[o];
                     object f = follows.GetValue(id);
-                    string label = GetField(f, "Label") as string ?? "";
-                    object payValue = GetField(f, "Pay");
-                    int pay = payValue is int ? (int)payValue : 0;
+                    string label = "", url = "";
+                    int pay = 0;
+                    foreach (FieldInfo fi in f.GetType().GetFields(Any))
+                    {
+                        if (fi.IsStatic) continue;
+                        object v = fi.GetValue(f);
+                        if (fi.FieldType == typeof(string))
+                        {
+                            string s = v as string ?? "";
+                            if (label.Length == 0) label = s;
+                            else if (url.Length == 0 && (s.StartsWith("http", StringComparison.OrdinalIgnoreCase) || s.Contains("."))) url = s;
+                        }
+                        else if (fi.FieldType == typeof(int) && pay == 0) pay = (int)v;
+                    }
 
                     string state = InvokeMethod(shop, "FollowState", id) as string;
                     bool done = string.Equals(state, "Done", StringComparison.OrdinalIgnoreCase) || string.Equals(state, "Claimed", StringComparison.OrdinalIgnoreCase);
-                    string subText = string.IsNullOrEmpty(state) ? "See Capri Points" : state;
+                    string subText = string.IsNullOrEmpty(state) ? "Click OPEN, then CHECK" : state;
 
                     Panel row = new Panel { Size = new Size(rw, 46), BackColor = band };
                     row.Controls.Add(new Label { Text = label.ToUpperInvariant(), ForeColor = rose, Font = titleFont, AutoSize = false, AutoEllipsis = true, Bounds = new Rectangle(8, 5, rw - 166, 17) });
                     row.Controls.Add(new Label { Text = subText, ForeColor = done ? cyan : faint, Font = subFont, AutoSize = false, AutoEllipsis = true, Bounds = new Rectangle(8, 24, rw - 166, 16) });
                     row.Controls.Add(new Label { Text = "+" + pay, ForeColor = cyan, Font = subFont, AutoSize = false, TextAlign = ContentAlignment.MiddleRight, Bounds = new Rectangle(rw - 156, 14, 34, 18) });
 
+                    Control openBtn = NewNativeKey(mfType, neonType, "OPEN", new Rectangle(rw - 118, 11, 50, 24), delegate
+                    {
+                        if (!string.IsNullOrEmpty(url)) { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch (Exception) { } }
+                    }, rose);
+                    openBtn.BackColor = band;
+
+                    Control chkBtn = NewNativeKey(mfType, neonType, done ? "DONE" : "CHECK", new Rectangle(rw - 64, 11, 56, 24), delegate
+                    {
+                        InvokeMethod(capri, "CheckPointsFollow", null, id);
+                        statusLabel.Text = "Checking " + label + "...";
+                        RefreshData();
+                    }, cyan);
+                    chkBtn.BackColor = band;
+                    chkBtn.Enabled = !done;
+                    SetFieldOrProp(chkBtn, "Dimmed", done);
+
+                    row.Controls.Add(openBtn);
+                    row.Controls.Add(chkBtn);
                     rows.Add(row);
                 }
             }
+
+            Panel notePanel = new Panel { Size = new Size(rw, 32), BackColor = Color.Transparent };
+            notePanel.Controls.Add(new Label
+            {
+                Text = "CHECK: open the profile, then she asks to take one photo of your front window and her AI looks for the follow.",
+                ForeColor = faint,
+                Font = ReadMonoFont(asm, 7.2f),
+                AutoSize = false,
+                Bounds = new Rectangle(4, 2, rw - 8, 28)
+            });
+            rows.Add(notePanel);
 
             rows.Add(MakeSectionHeader("MILESTONES", "for good", rose, faint));
             DateTimeOffset now = DateTimeOffset.Now;
@@ -2631,7 +3144,7 @@ public class CapriLegacyMainframe : ICapriMod
                 bool owned = (bool)(InvokeMethod(shop, "Owned", id) ?? false);
                 bool equipped = (bool)(InvokeMethod(shop, "Equipped", id) ?? false);
                 string kindLabel = id <= 3 ? "TITLE" : "FRAME";
-                string state = equipped ? "EQUIPPED" : owned ? "OWNED" : prices[i] + " PTS";
+                string btnText = equipped ? "EQUIPPED" : owned ? "EQUIP" : (confirmRewardId == id ? "BUY?" : prices[i] + " PTS");
                 int need = !owned ? Math.Max(0, prices[i] - balNum) : 0;
 
                 Panel row = new Panel { Size = new Size(rw, 40), BackColor = band };
@@ -2647,8 +3160,9 @@ public class CapriLegacyMainframe : ICapriMod
                 if (need > 0)
                     row.Controls.Add(new Label { Text = "need " + need + " more", ForeColor = faint, Font = monoFont, AutoSize = false, TextAlign = ContentAlignment.MiddleRight, Bounds = new Rectangle(154, 10, rw - 246, 20) });
 
-                row.Controls.Add(new Label { Text = state, ForeColor = cyan, Font = monoFont, AutoSize = false,
-                    TextAlign = ContentAlignment.MiddleRight, Bounds = new Rectangle(rw - 88, 7, 80, 26) });
+                Control btn = NewNativeKey(mfType, neonType, btnText, new Rectangle(rw - 88, 7, 80, 26), delegate { OnRewardClick(shop, id, rewards[id], kindLabel, prices[id], owned); }, equipped ? cyan : (confirmRewardId == id ? rose : cyan), confirmRewardId == id);
+                btn.BackColor = band; btn.Enabled = !equipped; SetFieldOrProp(btn, "Dimmed", equipped);
+                row.Controls.Add(btn);
                 rows.Add(row);
             }
 
@@ -2675,7 +3189,7 @@ public class CapriLegacyMainframe : ICapriMod
                 int id = start + idx;
                 bool owned = (bool)(InvokeMethod(shop, "Owned", id) ?? false);
                 bool equipped = (bool)(InvokeMethod(shop, "Equipped", id) ?? false);
-                string state = equipped ? "ON" : owned ? "OWNED" : prices[id] + " PTS";
+                string btnText = equipped ? "ON" : owned ? "EQUIP" : (confirmRewardId == id ? "BUY?" : prices[id] + " PTS");
 
                 Panel card = new Panel { Bounds = new Rectangle(idx * (cardW + gap), 0, cardW, 96), BackColor = band };
                 card.Paint += delegate(object s, PaintEventArgs pe)
@@ -2686,11 +3200,43 @@ public class CapriLegacyMainframe : ICapriMod
                 card.Controls.Add(new RewardPreviewControl(id, rewards[id], curSkin, curSigil, badgeFont, rose, white) { Bounds = new Rectangle((cardW - 38) / 2, 6, 38, 38), BackColor = band });
                 card.Controls.Add(new Label { Text = rewards[id].ToUpperInvariant(), ForeColor = white, Font = titleFont, AutoSize = false, TextAlign = ContentAlignment.MiddleCenter, Bounds = new Rectangle(2, 46, cardW - 4, 16) });
 
-                card.Controls.Add(new Label { Text = state, ForeColor = cyan, Font = badgeFont, AutoSize = false,
-                    TextAlign = ContentAlignment.MiddleCenter, Bounds = new Rectangle(6, 66, cardW - 12, 22) });
+                Control btn = NewNativeKey(mfType, neonType, btnText, new Rectangle(6, 66, cardW - 12, 22), delegate { OnRewardClick(shop, id, rewards[id], kindLabel, prices[id], owned); }, equipped ? cyan : (confirmRewardId == id ? rose : cyan), confirmRewardId == id);
+                btn.BackColor = band; btn.Enabled = !equipped; SetFieldOrProp(btn, "Dimmed", equipped);
+                card.Controls.Add(btn);
                 grid.Controls.Add(card);
             }
             return grid;
+        }
+
+        void OnRewardClick(object shop, int id, string name, string kindLabel, int price, bool owned)
+        {
+            if (!owned)
+            {
+                string reason = InvokeMethod(shop, "BuyReason", id) as string;
+                if (!string.IsNullOrEmpty(reason)) { statusLabel.Text = reason; confirmRewardId = -1; RefreshData(); return; }
+                if (confirmRewardId != id)
+                {
+                    confirmRewardId = id;
+                    statusLabel.Text = "Click again to confirm buying " + name + " for " + price + " pts.";
+                    RefreshData();
+                    return;
+                }
+                confirmRewardId = -1;
+                if (price > 50 && !NeonDialog.Confirm(this, mfType, neonType, "CONFIRM PURCHASE", "Buy " + name + " (" + kindLabel + ") for " + price + " points?"))
+                {
+                    RefreshData();
+                    return;
+                }
+                string err = InvokeMethod(shop, "Buy", id) as string;
+                statusLabel.Text = string.IsNullOrEmpty(err) ? "Unlocked " + name + "!" : err;
+            }
+            else
+            {
+                confirmRewardId = -1;
+                InvokeMethod(shop, "Equip", id);
+                statusLabel.Text = "Equipped " + name + ".";
+            }
+            RefreshData();
         }
 
         Panel MakeSectionHeader(string title, string sub, Color titleColor, Color subColor)
@@ -2700,6 +3246,25 @@ public class CapriLegacyMainframe : ICapriMod
             p.Controls.Add(new Label { Text = title, ForeColor = titleColor, Font = NeonTypeFont(neonType, 9f, true), AutoSize = true, Location = new Point(2, 2) });
             p.Controls.Add(new Label { Text = sub, ForeColor = subColor, Font = ReadMonoFont(asm, 8f), AutoSize = false, TextAlign = ContentAlignment.TopRight, Bounds = new Rectangle(rw - 174, 3, 170, 16) });
             return p;
+        }
+
+        Panel MakeActionRow(string title, string sub, string actionText, bool enabled, Color band, Color white, Color faint, Color accent, EventHandler onClick)
+        {
+            int rw = RowW;
+            Font titleFont = NeonTypeFont(neonType, 9.5f, true);
+            Font subFont = ReadMonoFont(asm, 8.2f);
+            Panel row = new Panel { Size = new Size(rw, 44), BackColor = band };
+            Label l1 = new Label { Text = title, ForeColor = white, Font = titleFont, AutoSize = true, Location = new Point(8, 5) };
+            Label l2 = new Label { Text = sub, ForeColor = faint, Font = subFont, AutoSize = false, AutoEllipsis = true, Bounds = new Rectangle(8, 24, rw - 106, 16) };
+            Control btn = NewNativeKey(mfType, neonType, actionText, new Rectangle(rw - 92, 9, 84, 26), onClick, accent);
+            btn.BackColor = band;
+            btn.Enabled = enabled;
+            SetFieldOrProp(btn, "Dimmed", !enabled);
+
+            row.Controls.Add(l1);
+            row.Controls.Add(l2);
+            row.Controls.Add(btn);
+            return row;
         }
 
         Panel MakeInfoRow(string title, string value, Color band, Color white, Color accent)
