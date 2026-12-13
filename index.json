@@ -138,6 +138,14 @@
       "about": "Tired of your Capri sitting on thin air? Now she has a proper place to perch! Bring your desktop companion to life with a dynamic audio-reactive pad."
     },
     {
+      "folder": "capri-voice-hub",
+      "file": "capri-voice-hub.capri-code",
+      "name": "Capri Voice Hub Ultimate",
+      "kind": "code",
+      "author": "jeanvd-gif",
+      "about": "Deutsche Befehle für Spotify, YouTube, Apps und Spiele in Capri, per Text oder Sprache."
+    },
+    {
       "folder": "capriplus-lyrics",
       "file": "capriplus-lyrics.capri-code",
       "name": "Capri+ Lyrics",
@@ -200,6 +208,14 @@
       "kind": "skin",
       "author": "Vocyn",
       "about": "A Toxic colour set for her: acid-green hair, red accents, cyan eyes, green edges and a deep green body. Works with skins too."
+    },
+    {
+      "folder": "commandes-francaises",
+      "file": "commandes-francaises.capri-code",
+      "name": "Commandes françaises",
+      "kind": "code",
+      "author": "edmondmrvn",
+      "about": "Utilisez les commandes directes de Capri en français pour ouvrir des applications, arranger les fenêtres, lancer une recherche web, contrôler la musique, faire danser Capri et gérer l’alimentation du PC."
     },
     {
       "folder": "crt-terminal",
