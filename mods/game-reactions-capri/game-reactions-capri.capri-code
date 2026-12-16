@@ -16,6 +16,7 @@ using System.IO;
 using System.Net;
 using System.Net.Security;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -31,6 +32,8 @@ public class GameSense : ICapriMod
 
     const int DefaultPort = 47321;
     const int MaxPortTries = 10;
+    const int MaxGsiBodyBytes = 65536;
+    const int MaxLocalHttpBytes = 2 * 1024 * 1024;
     const double CooldownSeconds = 18.0;
     const double CriticalCooldownSeconds = 25.0;
     const int PollMs = 1000;
@@ -56,6 +59,7 @@ public class GameSense : ICapriMod
     Thread pollThread;
     volatile bool running;
     int boundPort;
+    string gsiToken = "";
 
     readonly object gate = new object();
     readonly Random rng = new Random();
@@ -69,7 +73,6 @@ public class GameSense : ICapriMod
     double configuredVolume = DefaultGameVolume;
 
     bool cs2Running;
-    bool cs2Announced;
     bool csGameOverAnnounced;
     string csMode = "";
     string csLastRoundPhase = "";
@@ -143,6 +146,7 @@ public class GameSense : ICapriMod
         configuredVolume = opts.Num("game_volume", DefaultGameVolume, 0, 100);
         RecoverUnrestoredVolume();
 
+        gsiToken = GenerateGsiToken();
         StartGsiServer();
         if (boundPort > 0)
             EnsureSteamGsiConfigs(boundPort);
@@ -208,7 +212,74 @@ public class GameSense : ICapriMod
 
     bool IsAnyGameRunning()
     {
-        return cs2Running || dotaRunning || lolRunning || lorRunning || wtRunning;
+        lock (gate)
+            return cs2Running || dotaRunning || lolRunning || lorRunning || wtRunning;
+    }
+
+    static string GenerateGsiToken()
+    {
+        byte[] bytes = new byte[16];
+        using (RNGCryptoServiceProvider rngCrypto = new RNGCryptoServiceProvider())
+            rngCrypto.GetBytes(bytes);
+        StringBuilder sb = new StringBuilder(32);
+        for (int i = 0; i < bytes.Length; i++)
+            sb.Append(bytes[i].ToString("x2", CultureInfo.InvariantCulture));
+        return sb.ToString();
+    }
+
+    static bool TokensMatch(string a, string b)
+    {
+        if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b) || a.Length != b.Length)
+            return false;
+        int diff = 0;
+        for (int i = 0; i < a.Length; i++)
+            diff |= a[i] ^ b[i];
+        return diff == 0;
+    }
+
+    static string SanitizeLabel(string raw, int maxLen)
+    {
+        if (string.IsNullOrEmpty(raw) || maxLen <= 0) return "";
+        StringBuilder sb = new StringBuilder(Math.Min(raw.Length, maxLen));
+        bool prevSpace = false;
+        for (int i = 0; i < raw.Length && sb.Length < maxLen; i++)
+        {
+            char c = raw[i];
+            if (char.IsLetterOrDigit(c) || c == '-' || c == '\'' || c == '.')
+            {
+                sb.Append(c);
+                prevSpace = false;
+            }
+            else if (char.IsWhiteSpace(c) || c == '_')
+            {
+                if (sb.Length > 0 && !prevSpace)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+            }
+        }
+        return sb.ToString().Trim();
+    }
+
+    static bool ReadBoundedBytes(Stream stream, int maxBytes, out byte[] data)
+    {
+        data = null;
+        if (stream == null) return false;
+        using (MemoryStream ms = new MemoryStream())
+        {
+            byte[] buf = new byte[4096];
+            int total = 0;
+            int read;
+            while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+            {
+                total += read;
+                if (total > maxBytes) return false;
+                ms.Write(buf, 0, read);
+            }
+            data = ms.ToArray();
+            return true;
+        }
     }
 
     static int NearestVolumeStep(double targetPct)
@@ -361,6 +432,10 @@ public class GameSense : ICapriMod
 "    \"buffer\" \"0.1\"\n" +
 "    \"throttle\" \"0.2\"\n" +
 "    \"heartbeat\" \"30.0\"\n" +
+"    \"auth\"\n" +
+"    {\n" +
+"        \"token\" \"" + gsiToken + "\"\n" +
+"    }\n" +
 "    \"data\"\n" +
 "    {\n" +
 "        \"provider\" \"1\"\n" +
@@ -398,6 +473,10 @@ public class GameSense : ICapriMod
 "    \"buffer\" \"0.1\"\n" +
 "    \"throttle\" \"0.2\"\n" +
 "    \"heartbeat\" \"30.0\"\n" +
+"    \"auth\"\n" +
+"    {\n" +
+"        \"token\" \"" + gsiToken + "\"\n" +
+"    }\n" +
 "    \"data\"\n" +
 "    {\n" +
 "        \"provider\" \"1\"\n" +
@@ -462,20 +541,72 @@ public class GameSense : ICapriMod
             try
             {
                 HttpListenerContext ctx = listener.GetContext();
-                string url = ctx.Request.RawUrl ?? "";
-                string body;
-                using (StreamReader reader = new StreamReader(ctx.Request.InputStream, ctx.Request.ContentEncoding))
-                    body = reader.ReadToEnd();
+                try
+                {
+                    if (!string.Equals(ctx.Request.HttpMethod, "POST", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ctx.Response.StatusCode = 405;
+                        ctx.Response.Close();
+                        continue;
+                    }
 
-                ctx.Response.StatusCode = 200;
-                ctx.Response.Close();
+                    if (!string.IsNullOrEmpty(ctx.Request.Headers["Origin"])
+                        || ctx.Request.RemoteEndPoint == null
+                        || !IPAddress.IsLoopback(ctx.Request.RemoteEndPoint.Address))
+                    {
+                        ctx.Response.StatusCode = 403;
+                        ctx.Response.Close();
+                        continue;
+                    }
 
-                if (string.IsNullOrEmpty(body)) continue;
+                    if (ctx.Request.ContentLength64 > MaxGsiBodyBytes)
+                    {
+                        ctx.Response.StatusCode = 413;
+                        ctx.Response.Close();
+                        continue;
+                    }
 
-                if (url.IndexOf("dota2", StringComparison.OrdinalIgnoreCase) >= 0)
-                    ProcessDota2Payload(body);
-                else
-                    ProcessCs2Payload(body);
+                    byte[] rawBytes;
+                    if (!ReadBoundedBytes(ctx.Request.InputStream, MaxGsiBodyBytes, out rawBytes))
+                    {
+                        ctx.Response.StatusCode = 413;
+                        ctx.Response.Close();
+                        continue;
+                    }
+
+                    Encoding enc = ctx.Request.ContentEncoding ?? Encoding.UTF8;
+                    string body = enc.GetString(rawBytes);
+                    string token = ExtractString(ExtractBlock(body, "auth"), "token");
+                    if (!TokensMatch(token, gsiToken))
+                    {
+                        ctx.Response.StatusCode = 403;
+                        ctx.Response.Close();
+                        continue;
+                    }
+
+                    string url = ctx.Request.RawUrl ?? "";
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.Close();
+
+                    if (string.IsNullOrEmpty(body)) continue;
+
+                    if (url.IndexOf("dota2", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        bool active;
+                        lock (gate) { active = dotaRunning; }
+                        if (active) ProcessDota2Payload(body);
+                    }
+                    else
+                    {
+                        bool active;
+                        lock (gate) { active = cs2Running; }
+                        if (active) ProcessCs2Payload(body);
+                    }
+                }
+                catch (Exception)
+                {
+                    try { ctx.Response.Abort(); } catch (Exception) { }
+                }
             }
             catch (HttpListenerException) { break; }
             catch (ObjectDisposedException) { break; }
@@ -527,7 +658,9 @@ public class GameSense : ICapriMod
             case "p90": return "a P90";
             case "xm1014": return "an XM1014";
             case "taser": return "a Zeus";
-            default: return "a " + w.Replace('_', ' ').ToUpperInvariant();
+            default:
+                string safe = SanitizeLabel(w.Replace('_', ' '), 32);
+                return safe.Length > 0 ? "a " + safe.ToUpperInvariant() : "";
         }
     }
 
@@ -535,7 +668,9 @@ public class GameSense : ICapriMod
     {
         if (string.IsNullOrEmpty(raw)) return "";
         string h = raw.StartsWith("npc_dota_hero_", StringComparison.OrdinalIgnoreCase) ? raw.Substring(14) : raw;
-        string[] parts = h.Split('_');
+        string clean = SanitizeLabel(h.Replace('_', ' '), 40);
+        if (clean.Length == 0) return "";
+        string[] parts = clean.Split(' ');
         for (int i = 0; i < parts.Length; i++)
         {
             if (parts[i].Length > 0)
@@ -586,18 +721,11 @@ public class GameSense : ICapriMod
         int lookStart = Math.Max(0, namePos - 500);
         string window = slice.Substring(lookStart, namePos - lookStart);
         MatchCollection matches = Regex.Matches(window, "\"championName\"\\s*:\\s*\"([^\"]+)\"");
-        return matches.Count > 0 ? matches[matches.Count - 1].Groups[1].Value : "";
+        return matches.Count > 0 ? SanitizeLabel(matches[matches.Count - 1].Groups[1].Value, 40) : "";
     }
 
     void ProcessCs2Payload(string json)
     {
-        if (!cs2Announced)
-        {
-            cs2Announced = true;
-            cs2Running = true;
-            QueueAnnouncement("Counter-Strike");
-        }
-
         string providerBlock = ExtractBlock(json, "provider");
         string mapBlock = ExtractBlock(json, "map");
         string playerBlock = ExtractBlock(json, "player");
@@ -1073,13 +1201,15 @@ public class GameSense : ICapriMod
 
         try
         {
-            capri.Chat.Send(msg);
-            lock (gate)
+            if (capri.Chat.Start(msg))
             {
-                pendingAnnouncement = null;
-                lastReactionUtc = DateTime.UtcNow;
+                lock (gate)
+                {
+                    if (pendingAnnouncement == msg) pendingAnnouncement = null;
+                    lastReactionUtc = DateTime.UtcNow;
+                }
+                capri.Log("Game Sense: Sent announcement.");
             }
-            capri.Log("Game Sense: Sent announcement.");
         }
         catch (Exception ex)
         {
@@ -1090,18 +1220,27 @@ public class GameSense : ICapriMod
     void FlushPriorityQueue()
     {
         string msg = null;
+        DateTime prevReaction;
+        DateTime now = DateTime.UtcNow;
         lock (gate)
         {
             if (priorityQueue.Count == 0) return;
             if (capri.Chat.Busy || capri.Voice.Talking || capri.Her.State == "thinking" || capri.Her.State == "talking")
                 return;
             msg = priorityQueue.Dequeue();
-            lastReactionUtc = DateTime.UtcNow;
+            prevReaction = lastReactionUtc;
+            lastReactionUtc = now;
         }
 
         try
         {
-            capri.Chat.Send(msg);
+            if (!capri.Chat.Start(msg))
+            {
+                lock (gate)
+                {
+                    if (lastReactionUtc == now) lastReactionUtc = prevReaction;
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -1112,10 +1251,15 @@ public class GameSense : ICapriMod
     void CheckCs2Process()
     {
         bool active = IsProcessRunning("cs2");
-        if (active && !cs2Running)
+        bool wasRunning;
+        lock (gate) { wasRunning = cs2Running; }
+        if (active && !wasRunning)
         {
-            cs2Running = true;
-            cs2Announced = true;
+            lock (gate)
+            {
+                cs2Running = true;
+                csSpreeKills = 0;
+            }
             csGameOverAnnounced = false;
             csMode = "";
             csLastRoundPhase = "";
@@ -1128,15 +1272,16 @@ public class GameSense : ICapriMod
             csLastFlashed = 0;
             csLastAmmoClip = -1;
             csLastWeaponName = "";
-            lock (gate) { csSpreeKills = 0; }
             QueueAnnouncement("Counter-Strike");
         }
-        else if (!active && cs2Running)
+        else if (!active && wasRunning)
         {
-            cs2Running = false;
-            cs2Announced = false;
+            lock (gate)
+            {
+                cs2Running = false;
+                csSpreeKills = 0;
+            }
             csGameOverAnnounced = false;
-            lock (gate) { csSpreeKills = 0; }
             QueueDeactivationAnnouncement("Counter-Strike");
         }
     }
@@ -1144,22 +1289,32 @@ public class GameSense : ICapriMod
     void CheckDota2Process()
     {
         bool active = IsProcessRunning("dota2");
-        if (active && !dotaRunning)
+        bool wasRunning;
+        lock (gate) { wasRunning = dotaRunning; }
+        if (active && !wasRunning)
         {
-            dotaRunning = true;
+            lock (gate)
+            {
+                dotaRunning = true;
+                dotaPendingKills = 0;
+                dotaSpreeKills = 0;
+            }
             dotaGameOverAnnounced = false;
             dotaLastKills = -1;
             dotaLastDeaths = -1;
             dotaLastHpPct = 100;
             dotaLastManaPct = 100;
-            lock (gate) { dotaPendingKills = 0; dotaSpreeKills = 0; }
             QueueAnnouncement("Dota");
         }
-        else if (!active && dotaRunning)
+        else if (!active && wasRunning)
         {
-            dotaRunning = false;
+            lock (gate)
+            {
+                dotaRunning = false;
+                dotaPendingKills = 0;
+                dotaSpreeKills = 0;
+            }
             dotaGameOverAnnounced = false;
-            lock (gate) { dotaPendingKills = 0; dotaSpreeKills = 0; }
             QueueDeactivationAnnouncement("Dota");
         }
     }
@@ -1169,23 +1324,29 @@ public class GameSense : ICapriMod
         bool active = IsProcessRunning("League of Legends");
         if (!active)
         {
-            if (lolRunning)
+            bool wasRunning;
+            lock (gate) { wasRunning = lolRunning; }
+            if (wasRunning)
             {
                 bool wasAnnounced = lolAnnounced;
                 string gameLabel = lolWasTft ? "Teamfight Tactics" : "League of Legends";
-                lolRunning = false;
+                lock (gate)
+                {
+                    lolRunning = false;
+                    lolSpreeKills = 0;
+                    lolKillStreak = 0;
+                }
                 lolAnnounced = false;
                 lolWasTft = false;
                 lolLastEventId = -1;
                 lolLastHpPct = 100.0;
                 lolLastManaPct = 100.0;
-                lock (gate) { lolSpreeKills = 0; lolKillStreak = 0; }
                 if (wasAnnounced) QueueDeactivationAnnouncement(gameLabel);
             }
             return;
         }
 
-        lolRunning = true;
+        lock (gate) { lolRunning = true; }
         string json = HttpGet("https://127.0.0.1:2999/liveclientdata/allgamedata");
         if (string.IsNullOrEmpty(json))
             return;
@@ -1301,7 +1462,8 @@ public class GameSense : ICapriMod
                         lolLastSpreeKillUtc = now;
 
                         lolPendingKills++;
-                        lolPendingLastVictim = victim;
+                        string safeVictim = SanitizeLabel(victim, 40);
+                        lolPendingLastVictim = safeVictim.Length > 0 ? safeVictim : "an enemy";
                         if (!string.IsNullOrEmpty(myChampion)) lolPendingChampion = myChampion;
                         lolPendingKillAtUtc = now;
                     }
@@ -1310,10 +1472,14 @@ public class GameSense : ICapriMod
                 {
                     lock (gate) { lolSpreeKills = 0; lolKillStreak = 0; }
                     if (Roll(ChanceDeath))
+                    {
+                        string safeKiller = SanitizeLabel(killer, 40);
+                        string byWho = safeKiller.Length > 0 ? " by " + safeKiller : "";
                         TriggerReaction(
-                            BuildPrompt("League of Legends", "You just got killed by " + killer + ".", "Roast the enemy or tease you organically in one line."),
+                            BuildPrompt("League of Legends", "You just got killed" + byWho + ".", "Roast the enemy or tease you organically in one line."),
                             false
                         );
+                    }
                 }
             }
             else if (name == "DragonKill")
@@ -1334,20 +1500,22 @@ public class GameSense : ICapriMod
     void CheckLorProcess()
     {
         bool active = IsProcessRunning("LoR");
+        bool wasRunning;
+        lock (gate) { wasRunning = lorRunning; }
         if (!active)
         {
-            if (lorRunning)
+            if (wasRunning)
             {
-                lorRunning = false;
+                lock (gate) { lorRunning = false; }
                 lorLastGameId = -1;
                 QueueDeactivationAnnouncement("Legends of Runeterra");
             }
             return;
         }
 
-        if (!lorRunning)
+        if (!wasRunning)
         {
-            lorRunning = true;
+            lock (gate) { lorRunning = true; }
             QueueAnnouncement("Legends of Runeterra");
         }
 
@@ -1378,20 +1546,22 @@ public class GameSense : ICapriMod
     void CheckWarThunderProcess()
     {
         bool active = IsProcessRunning("aces");
+        bool wasRunning;
+        lock (gate) { wasRunning = wtRunning; }
         if (!active)
         {
-            if (wtRunning)
+            if (wasRunning)
             {
-                wtRunning = false;
+                lock (gate) { wtRunning = false; }
                 wtLastDmgId = -1;
                 QueueDeactivationAnnouncement("War Thunder");
             }
             return;
         }
 
-        if (!wtRunning)
+        if (!wasRunning)
         {
-            wtRunning = true;
+            lock (gate) { wtRunning = true; }
             QueueAnnouncement("War Thunder");
         }
 
@@ -1423,7 +1593,11 @@ public class GameSense : ICapriMod
             else if (msg.IndexOf("mission failed", StringComparison.OrdinalIgnoreCase) >= 0 || msg.IndexOf("defeat", StringComparison.OrdinalIgnoreCase) >= 0)
                 QueuePriorityReaction(BuildPrompt("War Thunder", "You just lost the match.", "React organically to the defeat with your personality."));
             else if (msg.IndexOf("destroyed", StringComparison.OrdinalIgnoreCase) >= 0 && Roll(ChanceSingleKill))
-                TriggerReaction(BuildPrompt("War Thunder", "Combat event: " + msg, "Organic one-line reaction."), false);
+            {
+                string safeMsg = SanitizeLabel(msg, 60);
+                if (safeMsg.Length > 0)
+                    TriggerReaction(BuildPrompt("War Thunder", "Combat event: " + safeMsg, "Organic one-line reaction."), false);
+            }
         }
     }
 
@@ -1437,14 +1611,23 @@ public class GameSense : ICapriMod
     {
         try
         {
-            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || !uri.IsLoopback)
+                return null;
+
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(uri);
             req.Method = "GET";
             req.Timeout = 1000;
-            req.ServerCertificateValidationCallback = delegate(object s, X509Certificate c, X509Chain ch, SslPolicyErrors e) { return true; };
+            if (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                req.ServerCertificateValidationCallback = delegate(object s, X509Certificate c, X509Chain ch, SslPolicyErrors e) { return true; };
 
             using (HttpWebResponse res = (HttpWebResponse)req.GetResponse())
-            using (StreamReader reader = new StreamReader(res.GetResponseStream()))
-                return reader.ReadToEnd();
+            {
+                byte[] rawBytes;
+                if (!ReadBoundedBytes(res.GetResponseStream(), MaxLocalHttpBytes, out rawBytes))
+                    return null;
+                return Encoding.UTF8.GetString(rawBytes);
+            }
         }
         catch (Exception)
         {
@@ -1464,21 +1647,29 @@ public class GameSense : ICapriMod
     {
         if (!running || capri == null) return;
 
+        DateTime now = DateTime.UtcNow;
+        DateTime prevReaction;
         lock (gate)
         {
-            DateTime now = DateTime.UtcNow;
             if (!bypassCooldown && (now - lastReactionUtc).TotalSeconds < CooldownSeconds)
                 return;
 
             if (capri.Chat.Busy || capri.Voice.Talking || capri.Her.State == "thinking" || capri.Her.State == "talking")
                 return;
 
+            prevReaction = lastReactionUtc;
             lastReactionUtc = now;
         }
 
         try
         {
-            capri.Chat.Send(prompt);
+            if (!capri.Chat.Start(prompt))
+            {
+                lock (gate)
+                {
+                    if (lastReactionUtc == now) lastReactionUtc = prevReaction;
+                }
+            }
         }
         catch (Exception ex)
         {
