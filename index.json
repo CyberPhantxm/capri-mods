@@ -55,7 +55,7 @@
       "name": "Better Chat // Capri",
       "kind": "code",
       "author": "CyberPhantxm",
-      "about": "Toggle Capri's chat bubble, press Esc to cancel her response, and give yourself 2.5 seconds between phrases before sending a voice message."
+      "about": "Tired of messy speech cutoffs and sticky chat bubbles? Take full control over Capri's voice flow and HUD!"
     },
     {
       "folder": "better-toolbar-capri",
@@ -63,7 +63,7 @@
       "name": "Better Toolbar // Capri",
       "kind": "code",
       "author": "CyberPhantxm",
-      "about": "Keep Capri's toolbar clear of her sprite and screen edges, hide it when you click away, and toggle Hologram mode from the toolbar."
+      "about": "Tired of the toolbar overlapping Capri or lingering on screen? Take full control over Capri's HUD layout and behavior!"
     },
     {
       "folder": "btd6-strategy",
@@ -111,7 +111,15 @@
       "name": "Capri Browser",
       "kind": "code",
       "author": "tob7as",
-      "about": "This is your browser and Capri's browser! Capri can do research, find videos, search for you, Discord notifications, games, leaderboards, custom browser jobs, watch pages for changes, find cheaper products and lots more, and she has her own 3D room. Just updated? Remember to open Capri Browser from Play."
+      "about": "You say it, Capri does it: a real web browser she uses with you. \"Find me a funny video\" and it's playing. \"Research this for me\" and she reads the sites. \"Find it cheaper\" and she hunts for a better price. Blocks ads and trackers, runs your own custom jobs, has games with weekly leaderboards, and speaks 23 languages. Safe by design: she asks before sending messages or forms, never types your passwords, has no telemetry, and every add-on file is checked. Right-click Capri > Play to open it."
+    },
+    {
+      "folder": "capri-legacy-mainframe",
+      "file": "capri-legacy-mainframe.capri-code",
+      "name": "Capri Legacy // Mainframe",
+      "kind": "code",
+      "author": "CyberPhantxm",
+      "about": "Love the classic Legacy Mainframe but don't want to miss out on v1.0+ features? Bring Glass Tools, the interactive Points hub, Calls, Neoni Pad, and the classic toolbar into the Legacy UI!"
     },
     {
       "folder": "capri-lyrics",
@@ -266,6 +274,14 @@
       "about": "Бросает кубы d4, d6, d10, d12 и подбрасывает монетку по команде."
     },
     {
+      "folder": "dm-capri",
+      "file": "dm-capri.capri-code",
+      "name": "DM Capri!",
+      "kind": "code",
+      "author": "Quaisar_THM",
+      "about": "Every conversation you've had with her, laid out like Discord. Click the chat button next to her TYPE / TALK pill, or right-click her and pick DM Capri!:"
+    },
+    {
       "folder": "duo-commentary",
       "file": "duo-commentary.capri-code",
       "name": "Duo Commentary",
@@ -370,6 +386,14 @@
       "about": "Her hair as a galaxy: deep space with violet and pink clouds."
     },
     {
+      "folder": "game-reactions-capri",
+      "file": "game-reactions-capri.capri-code",
+      "name": "Better Game Reactions // Capri",
+      "kind": "code",
+      "author": "CyberPhantxm",
+      "about": "Want Capri locked in on your matches? She can now hype up your clutches, roast your deaths, and celebrate your wins!"
+    },
+    {
       "folder": "gaming-coach",
       "file": "gaming-coach.capri-code",
       "name": "Gaming Coach",
@@ -410,20 +434,20 @@
       "about": "A tiny code mod to learn from. Say \"mod check\" and she answers and counts how many times you've asked."
     },
     {
-      "folder": "hide-and-seek",
-      "file": "hide-and-seek.capri-code",
-      "name": "Hide and Seek",
-      "kind": "code",
-      "author": "Issei",
-      "about": "Capri hides somewhere on your desktop and you find her. Click or pat her when you spot her."
-    },
-    {
       "folder": "holocall",
       "file": "holocall.capri-code",
       "name": "Holocall",
       "kind": "code",
       "author": "Issei",
       "about": "Say \"holo call\" and she stays on a little call screen in the corner, glitchy face, call-line voice and all, until you say \"hang up\"."
+    },
+    {
+      "folder": "holocall-skin-sync",
+      "file": "holocall-skin-sync.capri-code",
+      "name": "Holocall Skin Sync",
+      "kind": "code",
+      "author": "ducmanhletruong",
+      "about": "Bring your desktop skin and layered accessories into Capri’s built-in Holocall window. Change outfits mid-call and watch Capri listen, think and reply with the animations your skin supports."
     },
     {
       "folder": "hologram-speech-glass",
@@ -488,6 +512,14 @@
       "kind": "code",
       "author": "Palewoods",
       "about": "Say \"clip that\" and she clips your screen with Medal, then tells you if it saved. If Medal isn't installed or open, she says so."
+    },
+    {
+      "folder": "miku-winter",
+      "file": "miku-winter.capri-skin",
+      "name": "Miku Winter Notes",
+      "kind": "skin",
+      "author": "ducmanhletruong",
+      "about": "Miku Nakano wears her winter uniform and blue headphones on your desktop. She can wave hello, sway to music, or settle down for a nap on a window ledge."
     },
     {
       "folder": "mk002-emoji-activities-01",
@@ -634,6 +666,14 @@
       "about": "Swaps her mini player for a glass music deck that takes its colours from the song's cover, with a live visualizer, synced lyrics, history, app switching, a spinning mini disc, a sleep timer, volume and hotkeys."
     },
     {
+      "folder": "music-notes",
+      "file": "music-notes.capri-code",
+      "name": "Music Notes",
+      "kind": "code",
+      "author": "Quaisar_THM",
+      "about": "Little music notes (♪ ♫ ♬) drift up around her while she dances to your music, and stop when the music does."
+    },
+    {
       "folder": "mute-button",
       "file": "mute-button.capri-code",
       "name": "Mute Button",
@@ -656,6 +696,14 @@
       "kind": "code",
       "author": "Vocyn",
       "about": "Give Capri new names just by asking, out loud or in chat. She answers to them straight away and remembers them."
+    },
+    {
+      "folder": "no-random-glances",
+      "file": "no-random-glances.capri-code",
+      "name": "No Random Glances",
+      "kind": "code",
+      "author": "Quaisar_THM",
+      "about": "Capri glances at your screen now and then to react to it. No Random Glances turns those timed glances off: she only looks when you ask her to, with \"look at this\", \"check this out\", \"do you see this\", \"can you see this\" or \"what do you think of this\". Change the phrases in Options, or turn on laughing (haha, lol, lmao, 😂) as a cue too."
     },
     {
       "folder": "nova-angel",
@@ -682,6 +730,22 @@
       "about": "Capri's colour skins only reach part of her UI. Paint Job repaints the rest: the Night City Mainframe theme, her speech bubble and small widgets, her HUD portrait, her own computer window, and her file editor and panel art."
     },
     {
+      "folder": "paste-pictures",
+      "file": "paste-pictures.capri-code",
+      "name": "Paste Pictures",
+      "kind": "code",
+      "author": "Quaisar_THM",
+      "about": "Take a screenshot (Win+Shift+S), copy a picture from a browser or app, or copy up to 5 picture files in Explorer (PNG, JPG, GIF, BMP, TIFF). Click her Type box and press Ctrl+V. The picture is attached; type a message and press Enter, or just press Enter to send the picture on its own. Pasting text works like it always did."
+    },
+    {
+      "folder": "plain-pointer",
+      "file": "plain-pointer.capri-code",
+      "name": "Plain Pointer",
+      "kind": "code",
+      "author": "Quaisar_THM",
+      "about": "Swaps Capri's pink and red mouse pointer for the normal Windows arrow, on her, her speech bubble, her TYPE / TALK buttons and all her little windows. Turn the mod off and her own pointer comes back."
+    },
+    {
       "folder": "prism-overdrive",
       "file": "prism-overdrive.capri-skin",
       "name": "Prism Overdrive",
@@ -696,6 +760,22 @@
       "kind": "code",
       "author": "Potato",
       "about": "Hides Capri's empty chat box while she thinks, so it only pops up once she has something to say."
+    },
+    {
+      "folder": "reaction-memory",
+      "file": "reaction-memory.capri-code",
+      "name": "Reaction Memory",
+      "kind": "code",
+      "author": "Quaisar_THM",
+      "about": "Capri's reactions, greetings and check-ins don't go through chat, so her brain never sees them. Reply \"why'd you say that?\" and she has no idea what \"that\" was."
+    },
+    {
+      "folder": "real-music-check",
+      "file": "real-music-check.capri-code",
+      "name": "Real Music Check",
+      "kind": "code",
+      "author": "Quaisar_THM",
+      "about": "Capri dances whenever a music app says something is playing, so a podcast in Spotify sets her off too, while a song you play from an MP3 or MP4 file often doesn't count at all. Real Music Check makes her wait for real music, wherever it plays."
     },
     {
       "folder": "rei-plugsuit",
@@ -778,14 +858,6 @@
       "about": "She answers to words that sound like her name, not only exact spellings, like Caprice, Capris or Cah Pree."
     },
     {
-      "folder": "sleep-timer",
-      "file": "sleep-timer.capri-code",
-      "name": "Sleep Timer",
-      "kind": "code",
-      "author": "Issei",
-      "about": "Puts your PC to sleep or shuts it down later, with a warning first."
-    },
-    {
       "folder": "smart-reminders",
       "file": "smart-reminders.capri-code",
       "name": "Smart Reminders Plus",
@@ -847,7 +919,7 @@
       "name": "Touch Grass",
       "kind": "code",
       "author": "Issei",
-      "about": "Counts your gaming time and roasts you when it's time for a break."
+      "about": "Counts your gaming time, by game, for today and the last seven days."
     },
     {
       "folder": "track-commentator",
@@ -864,6 +936,14 @@
       "kind": "skin",
       "author": "Vocyn",
       "about": "Capri in 2010s vaporwave: sunset hair with a striped retro sun and a swaying palm, a neon grid rolling down her legs, pastel marble, aqua tiles, VHS scanlines, tracking wobble and colour bleed."
+    },
+    {
+      "folder": "voice-duck",
+      "file": "voice-duck.capri-code",
+      "name": "Voice Duck",
+      "kind": "code",
+      "author": "Quaisar_THM",
+      "about": "Turns Capri's voice down while your game, music or video is loud, so she doesn't shout over it, and brings it back up when things go quiet."
     },
     {
       "folder": "voice-trivia",
