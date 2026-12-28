@@ -16,6 +16,14 @@ Tired of the toolbar overlapping Capri or lingering on screen? Take full control
 | Exclusive `TYPE` Toggle | Click `TYPE` to open the input box and click `TYPE` again to close it, preventing unintentional closes when clicking other toolbar buttons. |
 | Native Glitch Sync | Mirrors Capri's 4-frame glitch-in animation on the Hologram button, tray handle, and active toolbar mod buttons. |
 
-**How to use:** Hover over Capri to bring up her toolbar—it automatically positions itself clear of her sprite, the taskbar, and screen edges. Click the eye icon on the right to toggle Hologram mode, click the compact arrow handle to smoothly collapse or expand the toolbar, or click `TYPE` to open and close the input box. Clicking anywhere outside dismisses the toolbar immediately.
+### Changelog
 
-- Compatibility: Better Chat // Capri (by: CyberPhantxm), Mute Button MOD (by: Potato)
+| Update | Details |
+|---|---|
+| Capri 1.0.0+ Support | Updated `TalkPill.Plate` rendering to dynamically handle the new signature for full compatibility with Capri Desktop 1.0.0+. |
+| Legacy Mainframe Scope | Restricted the toolbar strictly to **Legacy Mainframe**, it pauses automatically when switching to New Mainframe and resumes when returning to Legacy. |
+| New Mainframe (Coming Soon) | An updated version with full **New Mainframe** support is on the way. |
+
+**How to use:** Hover over Capri to bring up her toolbar—it automatically positions itself clear of her sprite, the taskbar, and screen edges. Click the speaker icon on the left to mute or unmute Capri's voice, click the eye icon on the right to toggle Hologram mode, click the compact arrow handle to smoothly collapse or expand the toolbar, or click `TYPE` to open and close the input box. Clicking anywhere outside dismisses the toolbar immediately.
+
+- Compatibility: Better Chat // Capri (by: CyberPhantxm), Capri Legacy // Mainframe (by: CyberPhantxm)
