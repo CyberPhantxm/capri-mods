@@ -17,6 +17,8 @@ Tired of messy speech cutoffs and sticky chat bubbles? Take full control over Ca
 | Instant Text Send | Messages sent through the `TYPE` bar bypass the 2.5s voice debounce and play the `Shard` chime immediately. |
 | Native Audio Chimes | Follows your selected `Sound set` when opening a voice command, plays `Shard` once the 2.5s pause sends your prompt, and plays `Pulse` when cancelled with `Esc`. |
 
+Found a bug or have a suggestion? Reach out on Discord: `cphantxm.exe`
+
 ### Changelog
 
 | Update | Details |
